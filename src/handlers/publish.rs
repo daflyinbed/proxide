@@ -570,21 +570,14 @@ pub async fn publish_package_inner(
         (None, "public")
     };
 
-    if !dist_tags.contains_key("latest") {
-        let needs_latest = if let Some(package) = &pkg {
-            let existing_tags = state
-                .repo
-                .list_tags(package.id)
-                .await
-                .map_err(WebError::CustomApiError)?;
-            !existing_tags.iter().any(|t| t.tag == "latest")
-        } else {
-            true
-        };
-        if needs_latest {
-            dist_tags.insert("latest".to_string(), package_version.version.clone());
-        }
+    if let Some(package) = &pkg {
+        let mut existing_tags = load_tag_map(state, package.id).await?;
+        existing_tags.extend(dist_tags);
+        dist_tags = existing_tags;
     }
+    dist_tags
+        .entry("latest".to_string())
+        .or_insert_with(|| package_version.version.clone());
 
     let version_str = &package_version.version;
     let is_pre_release = is_prerelease(version_str);

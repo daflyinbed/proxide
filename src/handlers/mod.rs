@@ -18,6 +18,7 @@ pub mod sync;
 pub mod tarball;
 pub mod teams;
 pub mod tokens;
+pub(crate) mod version_resolution;
 pub mod web_login;
 
 use crate::error::{WebError, WebResult};

@@ -37,6 +37,13 @@ pnpm test:e2e                   # End-to-end tests (requires Docker + cargo buil
 - After any schema change, run `cargo sqlx prepare` to regenerate `.sqlx/` JSON files
 - **Never manually edit or delete files in `.sqlx/`** — always use `cargo sqlx prepare` to regenerate
 
+## Semver
+
+- `crates/semver` is the locally maintained `proxide-semver` library, copied from pnpm/node-semver-rs. Source revision and license are recorded in `crates/semver/UPSTREAM.md` and `LICENSE`.
+- Version parsing, range matching, and precedence belong in this crate. `src/npm/version.rs` handles registry sorting and SQL candidate intervals.
+- Numeric prerelease identifiers follow npm's JavaScript Number comparison, including rounding ties above `Number.MAX_SAFE_INTEGER`; keep MySQL prerelease-rank backfills consistent.
+- Run `cargo test -p proxide-semver`. Regenerate the npm compatibility fixtures with `vp node scripts/generate-semver-fixtures.mjs` when intentionally updating the pinned npm semver reference.
+
 ## Database
 
 - MySQL 8.0 (local, credentials from `.env`)

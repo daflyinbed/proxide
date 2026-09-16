@@ -4,6 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "generate:semver-fixtures": "node scripts/generate-semver-fixtures.mjs",
     "test:e2e": "vitest run --config e2e/vitest.config.ts",
     "test:e2e:watch": "vitest --config e2e/vitest.config.ts"
   },
@@ -13,6 +14,7 @@
   "packageManager": "pnpm@10.33.2",
   "devDependencies": {
     "@aws-sdk/client-s3": "^3.1047.0",
+    "semver": "7.8.5",
     "vitest": "^4.1.6"
   }
 }

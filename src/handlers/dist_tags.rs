@@ -26,7 +26,18 @@ pub(crate) fn validate_dist_tag(tag: &str) -> WebResult<()> {
             "tag cannot exceed 214 characters".to_string(),
         ));
     }
-    if semver::VersionReq::parse(tag).is_ok() {
+    if !tag.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            )
+    }) {
+        return Err(WebError::BadRequest(
+            "tag must not contain URL-encoded characters".to_string(),
+        ));
+    }
+    if crate::npm::version::parse_range(tag).is_some() {
         return Err(WebError::BadRequest(format!(
             "tag \"{tag}\" must not be a valid semver range"
         )));
@@ -94,7 +105,7 @@ pub async fn set_dist_tag(
     let version = version.trim().to_string();
 
     validate_dist_tag(&tag)?;
-    if semver::Version::parse(&version).is_err() {
+    if !crate::npm::version::is_canonical_version(&version) {
         return Err(WebError::BadRequest(format!("invalid version: {version}")));
     }
 

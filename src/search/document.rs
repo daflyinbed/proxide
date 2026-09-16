@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::npm::types::{Author, License, Maintainer, Packument, Person, StringOrList};
+use crate::npm::version::sort_versions;
 use crate::npm::{parse_npm_time, split_scope_name};
 use crate::repository::{PackageDownloadRow, UpstreamPackageDownloadRow};
 
@@ -128,7 +129,7 @@ pub fn build_search_document(
         .map(|dt| dt.and_utc().timestamp_millis());
 
     let mut versions: Vec<String> = packument.versions.keys().cloned().collect();
-    versions.sort();
+    sort_versions(&mut versions);
     let dist_tags: std::collections::BTreeMap<String, String> = packument
         .dist_tags
         .iter()

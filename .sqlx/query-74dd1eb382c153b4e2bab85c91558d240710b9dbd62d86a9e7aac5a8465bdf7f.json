@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE package_versions AS pv\n           JOIN JSON_TABLE(?, '$[*]' COLUMNS (\n               id BIGINT PATH '$[0]',\n               prerelease_rank BIGINT UNSIGNED PATH '$[1]'\n           )) AS ranks ON ranks.id = pv.id\n           SET pv.prerelease_rank = ranks.prerelease_rank\n           WHERE pv.package_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "74dd1eb382c153b4e2bab85c91558d240710b9dbd62d86a9e7aac5a8465bdf7f"
+}

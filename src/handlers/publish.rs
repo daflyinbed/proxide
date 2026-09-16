@@ -412,7 +412,7 @@ pub async fn publish_package_inner(
     let attachment_filename = &attachment_keys[0];
     let attachment = &payload.attachments[attachment_filename];
 
-    if semver::Version::parse(&package_version.version).is_err() {
+    if !crate::npm::version::is_canonical_version(&package_version.version) {
         return Err(WebError::BadRequest(format!(
             "invalid version: {}",
             package_version.version
@@ -1045,8 +1045,8 @@ async fn remove_version_and_refresh(
 fn pick_latest_version(versions: &[crate::repository::PackageVersionRow]) -> Option<String> {
     versions
         .iter()
-        .filter_map(|v| semver::Version::parse(&v.version).ok().map(|sv| (v, sv)))
-        .max_by(|(_, asv), (_, bsv)| asv.cmp(bsv))
+        .filter_map(|v| crate::npm::version::parse_version(&v.version).map(|sv| (v, sv)))
+        .max_by(|(_, asv), (_, bsv)| crate::npm::version::compare_versions(asv, bsv))
         .map(|(v, _)| v.version.clone())
 }
 

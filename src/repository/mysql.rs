@@ -282,8 +282,32 @@ impl Repository for MysqlRepository {
             r#"SELECT id, package_id, version, tar_dist_id, readme_dist_id, tar_size,
                       tar_shasum as "tar_shasum: String", tar_integrity as "tar_integrity: String",
                       publish_time, is_pre_release as "is_pre_release: bool", padding_version
-               FROM package_versions WHERE package_id = ? ORDER BY publish_time DESC"#,
+               FROM package_versions WHERE package_id = ?
+               ORDER BY padding_version ASC, is_pre_release DESC, prerelease_rank ASC, id ASC"#,
             package_id
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    async fn list_version_candidates(
+        &self,
+        package_id: i64,
+        lower: &str,
+        upper: &str,
+    ) -> Result<Vec<PackageVersionRow>> {
+        let rows = sqlx::query_as!(
+            PackageVersionRow,
+            r#"SELECT id, package_id, version, tar_dist_id, readme_dist_id, tar_size,
+                      tar_shasum as "tar_shasum: String", tar_integrity as "tar_integrity: String",
+                      publish_time, is_pre_release as "is_pre_release: bool", padding_version
+               FROM package_versions
+               WHERE package_id = ? AND padding_version >= ? AND padding_version <= ?
+               ORDER BY padding_version ASC, is_pre_release DESC, prerelease_rank ASC, id ASC"#,
+            package_id,
+            lower,
+            upper
         )
         .fetch_all(&self.pool)
         .await?;
@@ -532,6 +556,7 @@ impl Repository for MysqlRepository {
         )
         .execute(&mut *tx)
         .await?;
+        refresh_prerelease_ranks_tx(&mut tx, package_id).await?;
         sync_tags_tx(&mut tx, package_id, &params.tags).await?;
         sqlx::query!(
             r#"UPDATE packages SET abbreviated_dist_id = ?, full_dist_id = ? WHERE id = ?"#,
@@ -572,6 +597,7 @@ impl Repository for MysqlRepository {
             if result.rows_affected() != 1 {
                 anyhow::bail!("version {version_id} no longer exists");
             }
+            refresh_prerelease_ranks_tx(&mut tx, params.package_id).await?;
         }
         if let Some((user_ids, source)) = &params.maintainers {
             sync_maintainers_tx(&mut tx, params.package_id, user_ids, source).await?;
@@ -745,6 +771,7 @@ impl Repository for MysqlRepository {
                 .execute(&mut *tx)
                 .await?;
         }
+        refresh_prerelease_ranks_tx(&mut tx, package_id).await?;
         sync_maintainers_tx(
             &mut tx,
             package_id,
@@ -2533,6 +2560,42 @@ impl Repository for MysqlRepository {
         .await?;
         Ok(rows)
     }
+}
+
+async fn refresh_prerelease_ranks_tx(conn: &mut MySqlConnection, package_id: i64) -> Result<()> {
+    let versions = sqlx::query!(
+        r#"SELECT id, version, prerelease_rank
+           FROM package_versions WHERE package_id = ? FOR UPDATE"#,
+        package_id
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let names: Vec<_> = versions.iter().map(|row| row.version.as_str()).collect();
+    let ranks = crate::npm::version::prerelease_ranks(&names);
+    let changes: Vec<_> = versions
+        .iter()
+        .zip(ranks)
+        .filter(|(row, rank)| row.prerelease_rank != *rank)
+        .map(|(row, rank)| (row.id, rank))
+        .collect();
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let changes = serde_json::to_string(&changes)?;
+    sqlx::query!(
+        r#"UPDATE package_versions AS pv
+           JOIN JSON_TABLE(?, '$[*]' COLUMNS (
+               id BIGINT PATH '$[0]',
+               prerelease_rank BIGINT UNSIGNED PATH '$[1]'
+           )) AS ranks ON ranks.id = pv.id
+           SET pv.prerelease_rank = ranks.prerelease_rank
+           WHERE pv.package_id = ?"#,
+        changes,
+        package_id
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 async fn sync_maintainers_tx(

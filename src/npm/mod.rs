@@ -1,4 +1,5 @@
 pub mod types;
+pub(crate) mod version;
 
 use crate::npm::types::{AbbreviatedPackument, AbbreviatedVersion, PackageVersion, Packument};
 use base64::Engine;
@@ -101,18 +102,22 @@ pub fn decode_fullname(encoded: &str) -> String {
 }
 
 pub fn is_prerelease(version: &str) -> bool {
-    let v = version.trim_start_matches('v');
-    match semver::Version::parse(v) {
-        Ok(sv) => !sv.pre.is_empty(),
+    match proxide_semver::Version::parse(version) {
+        Ok(sv) => !sv.pre_release.is_empty(),
         Err(_) => true,
     }
 }
 
 pub fn pad_version(version: &str) -> String {
-    let v = version.trim_start_matches('v');
-    match semver::Version::parse(v) {
-        Ok(sv) => format!("{:016}{:016}{:016}", sv.major, sv.minor, sv.patch),
-        Err(_) => "0".repeat(48),
+    let core = version
+        .trim_start_matches('v')
+        .split(['-', '+'])
+        .next()
+        .unwrap_or_default();
+    let parts: Vec<_> = core.split('.').map(str::parse::<u64>).collect();
+    match parts.as_slice() {
+        [Ok(major), Ok(minor), Ok(patch)] => format!("{major:020}{minor:020}{patch:020}"),
+        _ => "0".repeat(60),
     }
 }
 

@@ -73,6 +73,8 @@ pub async fn sync_package(
     let mut packument: Packument =
         serde_json::from_slice(&raw_bytes).context("failed to parse upstream packument")?;
 
+    filter_invalid_versions(&mut packument);
+
     for ver_data in packument.versions.values_mut() {
         if let Some(filename) = extract_tarball_filename(&ver_data.dist.tarball) {
             ver_data.dist.tarball =
@@ -173,6 +175,21 @@ pub async fn sync_package(
     Ok(())
 }
 
+fn filter_invalid_versions(packument: &mut Packument) {
+    packument.versions.retain(|version, metadata| {
+        let valid = crate::npm::version::parse_version(version).is_some()
+            && crate::npm::version::parse_version(&metadata.version).is_some();
+        if !valid {
+            log::warn!(action = "sync_invalid_version"; "skipping {}@{version}", packument.name);
+            packument.time.remove(version);
+        }
+        valid
+    });
+    packument
+        .dist_tags
+        .retain(|_, version| packument.versions.contains_key(version));
+}
+
 fn extract_tarball_filename(url: &str) -> Option<String> {
     let last_segment = url.rsplit('/').next()?;
     if last_segment.ends_with(".tgz") {
@@ -184,6 +201,8 @@ fn extract_tarball_filename(url: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::filter_invalid_versions;
+    use crate::npm::types::Packument;
     use serde::Serialize;
     use std::collections::HashMap;
 
@@ -191,6 +210,48 @@ mod tests {
     struct Manifest {
         dependencies: HashMap<String, String>,
         versions: HashMap<String, HashMap<String, String>>,
+    }
+
+    #[test]
+    fn sync_filters_invalid_versions_from_manifests_tags_and_times() {
+        let mut packument: Packument = serde_json::from_value(serde_json::json!({
+            "name": "version-limits",
+            "versions": {
+                "1.0.0": { "name": "version-limits", "version": "1.0.0", "dist": { "tarball": "https://example.test/package.tgz" } },
+                "1.18446744073709551615.0": {
+                    "name": "version-limits", "version": "1.18446744073709551615.0", "dist": { "tarball": "https://example.test/package.tgz" }
+                },
+                "2.0.0": { "name": "version-limits", "version": "9007199254740992.0.0", "dist": { "tarball": "https://example.test/package.tgz" } },
+                "1.0.0-100000000000000000000": {
+                    "name": "version-limits", "version": "1.0.0-100000000000000000000", "dist": { "tarball": "https://example.test/package.tgz" }
+                }
+            },
+            "dist-tags": { "latest": "1.0.0", "bad": "1.18446744073709551615.0", "mismatch": "2.0.0" },
+            "time": {
+                "created": "2026-09-15T00:00:00Z", "modified": "2026-09-15T00:00:00Z",
+                "1.0.0": "2026-09-15T00:00:00Z", "1.18446744073709551615.0": "2026-09-15T00:00:00Z",
+                "2.0.0": "2026-09-15T00:00:00Z"
+            }
+        })).unwrap();
+        filter_invalid_versions(&mut packument);
+        assert_eq!(packument.versions.len(), 2);
+        assert!(packument.versions.contains_key("1.0.0"));
+        assert!(
+            packument
+                .versions
+                .contains_key("1.0.0-100000000000000000000")
+        );
+        assert_eq!(
+            packument.dist_tags,
+            HashMap::from([("latest".to_string(), "1.0.0".to_string())])
+        );
+        assert_eq!(packument.time.len(), 3);
+        assert!(packument.time.contains_key("created"));
+        assert!(packument.time.contains_key("modified"));
+        assert!(packument.time.contains_key("1.0.0"));
+        let abbreviated = crate::npm::build_abbreviated_manifest(&packument);
+        assert_eq!(abbreviated.versions.len(), 2);
+        assert_eq!(abbreviated.dist_tags, packument.dist_tags);
     }
 
     #[test]

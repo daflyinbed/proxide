@@ -84,12 +84,18 @@ describe("worker sync flow", () => {
   let workerChild: ChildProcess | undefined;
   let upstreamVersionTime = "2024-01-01T00:00:00.000Z";
   let upstreamChecksums = false;
+  let extraVersions: string[] = [];
 
   function packument(): string {
     return JSON.stringify({
       name: SYNC_PKG,
       "dist-tags": { latest: SYNC_VERSION },
       versions: {
+        ...Object.fromEntries(extraVersions.map((version) => [version, {
+          name: SYNC_PKG,
+          version,
+          dist: { tarball: `http://127.0.0.1:0/${SYNC_PKG}/-/${SYNC_PKG}-${version}.tgz` },
+        }])),
         [SYNC_VERSION]: {
           name: SYNC_PKG,
           version: SYNC_VERSION,
@@ -283,4 +289,31 @@ describe("worker sync flow", () => {
     },
     30_000,
   );
+
+  it("updates persisted prerelease ranks when upstream adds and removes versions", async () => {
+    upstreamVersionTime = "2024-01-02T00:00:00.000Z";
+    const sync = async () => {
+      const { res } = await apiJson(`/npm/-/package/${SYNC_PKG}/syncs`, { method: "PUT" });
+      expect(res.status).toBe(200);
+      await waitForLatestSyncTask();
+    };
+    const readRanks = () => runMysql(`SELECT pv.version, pv.prerelease_rank
+      FROM package_versions pv JOIN packages p ON p.id = pv.package_id
+      WHERE p.name = '${SYNC_PKG}'
+      ORDER BY pv.padding_version, pv.is_pre_release DESC, pv.prerelease_rank, pv.id;`)
+      .split("\n").map((line) => line.split("\t"));
+    extraVersions = ["1.0.0-beta.11", "1.0.0-beta.2", "1.0.0-beta.2+build", "2.0.0-alpha"];
+    await sync();
+    const first = readRanks();
+    expect(first.filter(([version]) => version.startsWith("1.0.0-beta.2")).map(([, rank]) => rank)).toEqual(["0", "0"]);
+    expect(first.find(([version]) => version === "1.0.0-beta.11")?.[1]).toBe("1");
+    extraVersions = ["1.0.0-beta.11", "1.0.0-alpha", "2.0.0-alpha"];
+    await sync();
+    expect(readRanks()).toEqual([
+      ["1.0.0-alpha", "0"], ["1.0.0-beta.11", "1"], ["1.0.0", "0"], ["2.0.0-alpha", "0"],
+    ]);
+    extraVersions = ["1.0.0-beta.11", "2.0.0-alpha"];
+    await sync();
+    expect(readRanks()).toEqual([["1.0.0-beta.11", "0"], ["1.0.0", "0"], ["2.0.0-alpha", "0"]]);
+  });
 });

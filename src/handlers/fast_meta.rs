@@ -1,4 +1,5 @@
 use crate::error::{WebError, WebResult};
+use crate::handlers::version_resolution;
 use crate::middleware::auth::ensure_package_readable;
 use crate::npm::types::{
     AbbreviatedPackument, FastMetaFull, FastMetaResolved, FastMetaVersions, Packument, VersionMeta,
@@ -8,7 +9,6 @@ use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
-use semver::VersionReq;
 use std::collections::HashMap;
 
 fn parse_specifier(pkg: &str) -> (String, String) {
@@ -84,11 +84,13 @@ pub async fn resolve_version(
     let (fullname, specifier) = parse_specifier(&pkg);
     let pkg_row = get_package_row(&state, &fullname).await?;
     ensure_package_readable(&state, &headers, &pkg_row).await?;
-    let packument = fetch_abbreviated_packument(&state, &pkg_row).await?;
-
-    let versions: Vec<String> = packument.versions.keys().cloned().collect();
-    let resolved_version = resolve_specifier(&specifier, &packument.dist_tags, &versions)
+    let tags = crate::handlers::load_tag_map(&state, pkg_row.id).await?;
+    let resolved = version_resolution::resolve_version(&*state.repo, pkg_row.id, &specifier, &tags)
+        .await
+        .map_err(WebError::CustomApiError)?
         .ok_or_else(|| WebError::NotFound(format!("{fullname}@{specifier} not resolved")))?;
+    let resolved_version = resolved.version;
+    let packument = fetch_abbreviated_packument(&state, &pkg_row).await?;
 
     let published_at = packument
         .time
@@ -126,22 +128,20 @@ pub async fn get_versions(
     let (fullname, specifier) = parse_specifier(&pkg);
     let pkg_row = get_package_row(&state, &fullname).await?;
     ensure_package_readable(&state, &headers, &pkg_row).await?;
-    let packument = fetch_abbreviated_packument(&state, &pkg_row).await?;
-
-    let dist_tags = packument.dist_tags.clone();
-    let all_versions: Vec<String> = packument.versions.keys().cloned().collect();
-
-    let filtered = if specifier == "*" || specifier == "latest" {
-        all_versions
+    let dist_tags = crate::handlers::load_tag_map(&state, pkg_row.id).await?;
+    let versions = if specifier == "latest" {
+        state.repo.list_versions(pkg_row.id).await
     } else {
-        filter_versions_by_range(&specifier, &all_versions)
-    };
+        version_resolution::matching_versions(&*state.repo, pkg_row.id, &specifier, &dist_tags)
+            .await
+    }
+    .map_err(WebError::CustomApiError)?;
 
     Ok(Json(FastMetaVersions {
         name: fullname,
         specifier,
         dist_tags,
-        versions: filtered,
+        versions: versions.into_iter().map(|row| row.version).collect(),
         last_synced: None,
     }))
 }
@@ -201,49 +201,4 @@ fn extract_versions_meta(packument: &Packument) -> HashMap<String, VersionMeta> 
             )
         })
         .collect()
-}
-
-pub(crate) fn resolve_specifier(
-    specifier: &str,
-    dist_tags: &HashMap<String, String>,
-    versions: &[String],
-) -> Option<String> {
-    if specifier == "latest" || specifier == "*" {
-        return dist_tags.get("latest").cloned();
-    }
-    if let Some(tag_version) = dist_tags.get(specifier) {
-        return Some(tag_version.clone());
-    }
-    if let Ok(req) = VersionReq::parse(specifier) {
-        let mut best: Option<semver::Version> = None;
-        for v in versions {
-            if let Ok(sv) = semver::Version::parse(v)
-                && req.matches(&sv)
-                && best.as_ref().is_none_or(|b| sv > *b)
-            {
-                best = Some(sv);
-            }
-        }
-        return best.map(|v| v.to_string());
-    }
-    if versions.contains(&specifier.to_string()) {
-        return Some(specifier.to_string());
-    }
-    None
-}
-
-fn filter_versions_by_range(range: &str, versions: &[String]) -> Vec<String> {
-    if let Ok(req) = VersionReq::parse(range) {
-        versions
-            .iter()
-            .filter(|v| {
-                semver::Version::parse(v)
-                    .map(|sv| req.matches(&sv))
-                    .unwrap_or(false)
-            })
-            .cloned()
-            .collect()
-    } else {
-        versions.to_vec()
-    }
 }

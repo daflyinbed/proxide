@@ -458,6 +458,12 @@ pub trait Repository: Send + Sync + 'static {
         version: &str,
     ) -> Result<Option<PackageVersionRow>>;
     async fn list_versions(&self, package_id: i64) -> Result<Vec<PackageVersionRow>>;
+    async fn list_version_candidates(
+        &self,
+        package_id: i64,
+        lower: &str,
+        upper: &str,
+    ) -> Result<Vec<PackageVersionRow>>;
     async fn attach_tar_dist(
         &self,
         version_id: i64,

@@ -1,8 +1,8 @@
 use crate::config::Config;
 use crate::npm::types::Packument;
+use crate::npm::version::{compare_versions, parse_version};
 use crate::repository::Repository;
 use anyhow::{Context, Result, bail};
-use semver::Version;
 use std::io::Read;
 use std::sync::Arc;
 
@@ -120,12 +120,12 @@ fn find_latest_3x_version(packument: &Packument) -> Result<String> {
     let latest = packument
         .versions
         .keys()
-        .filter_map(|v| Version::parse(v).ok())
-        .filter(|v| v.major == 3)
-        .max()
+        .filter_map(|v| parse_version(v).map(|parsed| (v, parsed)))
+        .filter(|(_, v)| v.major == 3)
+        .max_by(|(_, a), (_, b)| compare_versions(a, b))
         .context("no 3.x version found for all-package-names")?;
 
-    Ok(latest.to_string())
+    Ok(latest.0.clone())
 }
 
 fn extract_names(tarball_bytes: &[u8]) -> Result<Vec<String>> {

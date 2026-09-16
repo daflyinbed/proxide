@@ -1,6 +1,7 @@
 use crate::error::{WebError, WebResult};
 use crate::extract;
-use crate::handlers::fast_meta::{fetch_abbreviated_packument, get_package_row, resolve_specifier};
+use crate::handlers::fast_meta::{fetch_abbreviated_packument, get_package_row};
+use crate::handlers::version_resolution;
 use crate::middleware::auth::ensure_package_readable;
 use crate::repository::PackageVersionRow;
 use crate::state::AppState;
@@ -89,18 +90,13 @@ pub(crate) async fn resolve_version(
 
     ensure_package_readable(state, headers, &pkg).await?;
 
-    let packument = fetch_abbreviated_packument(state, &pkg).await?;
-
-    let versions: Vec<String> = packument.versions.keys().cloned().collect();
-    let resolved = resolve_specifier(spec, &packument.dist_tags, &versions)
-        .ok_or_else(|| WebError::NotFound(format!("{fullname}@{spec} not resolved")))?;
-
-    let version_row = state
-        .repo
-        .get_version(pkg.id, &resolved)
+    let tags = crate::handlers::load_tag_map(state, pkg.id).await?;
+    let version_row = version_resolution::resolve_version(&*state.repo, pkg.id, spec, &tags)
         .await
         .map_err(WebError::CustomApiError)?
-        .ok_or_else(|| WebError::NotFound(format!("{fullname}@{resolved} not found")))?;
+        .ok_or_else(|| WebError::NotFound(format!("{fullname}@{spec} not resolved")))?;
+    let resolved = version_row.version.clone();
+    let packument = fetch_abbreviated_packument(state, &pkg).await?;
 
     let tarball_url = &packument
         .versions

@@ -1,6 +1,6 @@
 {
   "db_name": "MySQL",
-  "query": "SELECT id, package_id, version, tar_dist_id, readme_dist_id, tar_size,\n                      tar_shasum as \"tar_shasum: String\", tar_integrity as \"tar_integrity: String\",\n                      publish_time, is_pre_release as \"is_pre_release: bool\", padding_version\n               FROM package_versions WHERE package_id = ? ORDER BY publish_time DESC",
+  "query": "SELECT id, package_id, version, tar_dist_id, readme_dist_id, tar_size,\n                      tar_shasum as \"tar_shasum: String\", tar_integrity as \"tar_integrity: String\",\n                      publish_time, is_pre_release as \"is_pre_release: bool\", padding_version\n               FROM package_versions\n               WHERE package_id = ? AND padding_version >= ? AND padding_version <= ?\n               ORDER BY padding_version ASC, is_pre_release DESC, prerelease_rank ASC, id ASC",
   "describe": {
     "columns": [
       {
@@ -104,7 +104,7 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 3
     },
     "nullable": [
       false,
@@ -120,5 +120,5 @@
       true
     ]
   },
-  "hash": "aba08fdaebf7d46e8ecc13bbd9bffd3c74d207757d5accaf93da6dfa61163a56"
+  "hash": "eaa4c15cbc7ac62ec1753fa6f881c69d296ea036351734a9a982ad0949a8604c"
 }

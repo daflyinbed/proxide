@@ -173,13 +173,7 @@ async fn run_worker(config: config::Config) -> Result<()> {
         .try_acquire_process_lock("worker-writer")
         .await?
         .ok_or_else(|| anyhow::anyhow!("another proxide worker writer is active"))?;
-    let worker = worker::run_worker(
-        state.repo,
-        state.config,
-        state.http,
-        state.package_lock,
-        state.search,
-    );
+    let worker = worker::run_worker(state.repo, state.config, state.http, state.search);
     tokio::pin!(worker);
     tokio::select! {
         result = &mut worker => result,

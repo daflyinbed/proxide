@@ -3,21 +3,20 @@ use crate::npm::types::*;
 use crate::npm::{
     build_abbreviated_manifest, is_prerelease, pad_version, parse_npm_time, split_scope_name,
 };
-use crate::repository::{Repository, SyncPackageCommitParams, SyncVersionInput};
+use crate::repository::{ClaimedSyncTask, Repository, SyncPackageCommitParams, SyncVersionInput};
 use crate::search::SearchIndex;
-use crate::state::{LockOwner, PackageLock};
 use anyhow::{Context, Result};
 use std::sync::Arc;
 
 pub enum SyncPackageError {
-    Conflict(String),
+    LocallyOwned(String),
     Other(anyhow::Error),
 }
 
 impl std::fmt::Display for SyncPackageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SyncPackageError::Conflict(msg) => write!(f, "{msg}"),
+            SyncPackageError::LocallyOwned(msg) => write!(f, "{msg}"),
             SyncPackageError::Other(err) => write!(f, "{err:#}"),
         }
     }
@@ -32,16 +31,11 @@ impl From<anyhow::Error> for SyncPackageError {
 pub async fn sync_package(
     repo: &Arc<dyn Repository>,
     config: &Config,
-    fullname: &str,
+    claim: &mut ClaimedSyncTask,
     client: &reqwest::Client,
-    package_lock: &PackageLock,
     search: Option<&SearchIndex>,
 ) -> Result<(), SyncPackageError> {
-    let _guard = package_lock
-        .try_guard(fullname, LockOwner::Sync)
-        .map_err(|owner| {
-            SyncPackageError::Conflict(format!("package {fullname} is locked by {owner}"))
-        })?;
+    let fullname = claim.task.name.clone();
 
     let mut request = client
         .get(format!("{}/{fullname}", config.worker.upstream_registry))
@@ -82,7 +76,7 @@ pub async fn sync_package(
         }
     }
 
-    let (scope, _name) = split_scope_name(fullname);
+    let (scope, _name) = split_scope_name(&fullname);
     let mut versions = Vec::with_capacity(packument.versions.len());
     for (ver_str, upstream_version) in &packument.versions {
         let publish_time = packument
@@ -132,21 +126,24 @@ pub async fn sync_package(
     let abbrev_manifest = repo.prepare_json_dist(abbrev_bytes).await?;
     let full_manifest = repo.prepare_json_dist(full_bytes).await?;
     let result = repo
-        .commit_sync_package(SyncPackageCommitParams {
-            name: fullname.to_string(),
-            scope: scope.map(str::to_string),
-            description: packument.description.clone(),
-            source: config.worker.upstream_name.clone(),
-            maintainer_user_ids,
-            versions,
-            tags: packument.dist_tags.clone(),
-            abbrev_manifest,
-            full_manifest,
-        })
+        .commit_sync_package(
+            claim,
+            SyncPackageCommitParams {
+                name: fullname.to_string(),
+                scope: scope.map(str::to_string),
+                description: packument.description.clone(),
+                source: config.worker.upstream_name.clone(),
+                maintainer_user_ids,
+                versions,
+                tags: packument.dist_tags.clone(),
+                abbrev_manifest,
+                full_manifest,
+            },
+        )
         .await
         .map_err(|error| {
             if error.to_string().contains("owned by a different source") {
-                SyncPackageError::Conflict(format!(
+                SyncPackageError::LocallyOwned(format!(
                     "package {fullname} is locally owned, sync is not allowed"
                 ))
             } else {

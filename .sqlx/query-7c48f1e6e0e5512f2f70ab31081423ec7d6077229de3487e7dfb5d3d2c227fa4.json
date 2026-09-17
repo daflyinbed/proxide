@@ -1,6 +1,6 @@
 {
   "db_name": "MySQL",
-  "query": "SELECT id, name, source, status, attempts, max_attempts, error,\n                              created_at, started_at, finished_at\n                       FROM sync_tasks WHERE id = ?",
+  "query": "SELECT id, name, source, status, attempts, max_attempts, error,\n                      created_at, started_at, finished_at\n               FROM sync_tasks AS candidate\n               WHERE status = 'pending'\n                 AND NOT EXISTS (\n                     SELECT 1 FROM sync_tasks AS active\n                     WHERE active.name = candidate.name\n                       AND (active.status = 'running'\n                            OR (active.status = 'pending' AND active.id < candidate.id))\n                 )\n               ORDER BY created_at, id\n               LIMIT 1\n               FOR UPDATE SKIP LOCKED",
   "describe": {
     "columns": [
       {
@@ -95,7 +95,7 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 0
     },
     "nullable": [
       false,
@@ -110,5 +110,5 @@
       true
     ]
   },
-  "hash": "7358f8443d5ad07ad2606ef54160a5848339a9d7e4fedf464cdd8b052a494e04"
+  "hash": "7c48f1e6e0e5512f2f70ab31081423ec7d6077229de3487e7dfb5d3d2c227fa4"
 }

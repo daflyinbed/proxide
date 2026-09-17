@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE sync_tasks SET started_at = '2000-01-01' WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "23f473de4c7be79f0c5c39c107da4b19ffe0adff67fbc98af9b1c4272360e4aa"
+}

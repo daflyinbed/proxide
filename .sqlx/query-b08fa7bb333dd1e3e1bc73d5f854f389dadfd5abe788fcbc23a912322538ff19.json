@@ -1,0 +1,24 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT RELEASE_LOCK(?) AS released",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "released",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "BINARY",
+          "max_size": 1
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "b08fa7bb333dd1e3e1bc73d5f854f389dadfd5abe788fcbc23a912322538ff19"
+}

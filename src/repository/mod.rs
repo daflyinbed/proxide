@@ -255,6 +255,11 @@ impl ProcessLock {
         Ok(())
     }
 
+    pub(crate) async fn connection(&mut self) -> Result<&mut MySqlConnection> {
+        self.check().await?;
+        Ok(self.connection.as_mut().unwrap())
+    }
+
     pub async fn release(mut self) -> Result<()> {
         if let Some(mut connection) = self.connection.take() {
             let released =
@@ -378,6 +383,17 @@ pub struct SyncTaskRow {
     pub finished_at: Option<chrono::NaiveDateTime>,
 }
 
+pub struct ClaimedSyncTask {
+    pub task: SyncTaskRow,
+    pub(crate) lock: ProcessLock,
+}
+
+impl ClaimedSyncTask {
+    pub async fn release(self) -> Result<()> {
+        self.lock.release().await
+    }
+}
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct OrganizationRow {
     pub id: i64,
@@ -495,6 +511,7 @@ pub trait Repository: Send + Sync + 'static {
     async fn commit_local_manifest(&self, params: LocalManifestCommitParams) -> Result<()>;
     async fn commit_sync_package(
         &self,
+        claim: &mut ClaimedSyncTask,
         params: SyncPackageCommitParams,
     ) -> Result<SyncPackageCommitResult>;
     async fn delete_local_package(
@@ -507,8 +524,12 @@ pub trait Repository: Send + Sync + 'static {
 
     async fn enqueue_sync_task(&self, name: &str, source: &str) -> Result<Option<i64>>;
     async fn bulk_enqueue_sync_tasks(&self, names: &[String], source: &str) -> Result<u64>;
-    async fn claim_sync_task(&self) -> Result<Option<SyncTaskRow>>;
-    async fn complete_sync_task(&self, id: i64, error: Option<&str>) -> Result<()>;
+    async fn claim_sync_task(&self) -> Result<Option<ClaimedSyncTask>>;
+    async fn complete_sync_task(
+        &self,
+        claim: &mut ClaimedSyncTask,
+        error: Option<&str>,
+    ) -> Result<()>;
     async fn requeue_stale_tasks(&self, timeout_secs: u64) -> Result<u64>;
     async fn count_tasks_by_status(&self) -> Result<HashMap<String, i64>>;
     async fn cleanup_old_tasks(&self, retention_days: u32) -> Result<u64>;
@@ -637,7 +658,7 @@ pub trait Repository: Send + Sync + 'static {
 
     // ── sync_tasks ──
 
-    async fn fail_task_no_retry(&self, id: i64, error: &str) -> Result<()>;
+    async fn fail_task_no_retry(&self, claim: &mut ClaimedSyncTask, error: &str) -> Result<()>;
 
     // ── package_downloads ──
 

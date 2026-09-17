@@ -2,7 +2,7 @@ use crate::config::{DatabaseConfig, StorageConfig};
 use crate::npm::types::Maintainer;
 use crate::npm::validate_tarball_digests;
 use crate::repository::{
-    AttachDistOutcome, ChangeStreamCursorRow, DistRow, LocalManifestCommitParams,
+    AttachDistOutcome, ChangeStreamCursorRow, ClaimedSyncTask, DistRow, LocalManifestCommitParams,
     MAINTAINER_SOURCE_MANUAL, OrgMemberRow, OrganizationRow, PackageDownloadRow, PackageRow,
     PackageTagRow, PackageVersionRow, PreparedDist, ProcessLock, PublishCommitParams, Repository,
     StorageObjectMeta, SyncPackageCommitParams, SyncPackageCommitResult, SyncTaskRow,
@@ -617,9 +617,11 @@ impl Repository for MysqlRepository {
 
     async fn commit_sync_package(
         &self,
+        claim: &mut ClaimedSyncTask,
         params: SyncPackageCommitParams,
     ) -> Result<SyncPackageCommitResult> {
-        let mut tx = self.pool.begin().await?;
+        anyhow::ensure!(params.name == claim.task.name, "sync task package mismatch");
+        let mut tx = claim.lock.connection().await?.begin().await?;
         sqlx::query!(
             r#"INSERT INTO packages (name, scope, description, source)
                VALUES (?, ?, ?, ?)
@@ -875,16 +877,22 @@ impl Repository for MysqlRepository {
         Ok(total)
     }
 
-    async fn claim_sync_task(&self) -> Result<Option<SyncTaskRow>> {
+    async fn claim_sync_task(&self) -> Result<Option<ClaimedSyncTask>> {
         let mut tx = self.pool.begin().await?;
 
         let row = sqlx::query_as!(
             SyncTaskRow,
             r#"SELECT id, name, source, status, attempts, max_attempts, error,
                       created_at, started_at, finished_at
-               FROM sync_tasks
+               FROM sync_tasks AS candidate
                WHERE status = 'pending'
-               ORDER BY created_at
+                 AND NOT EXISTS (
+                     SELECT 1 FROM sync_tasks AS active
+                     WHERE active.name = candidate.name
+                       AND (active.status = 'running'
+                            OR (active.status = 'pending' AND active.id < candidate.id))
+                 )
+               ORDER BY created_at, id
                LIMIT 1
                FOR UPDATE SKIP LOCKED"#
         )
@@ -892,6 +900,14 @@ impl Repository for MysqlRepository {
         .await?;
 
         let Some(task) = row else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+
+        let Some(lock) = self
+            .try_acquire_process_lock(&format!("sync-task:{}", task.id))
+            .await?
+        else {
             tx.rollback().await?;
             return Ok(None);
         };
@@ -907,74 +923,76 @@ impl Repository for MysqlRepository {
 
         tx.commit().await?;
 
-        Ok(Some(SyncTaskRow {
-            status: "running".to_string(),
-            attempts: task.attempts + 1,
-            started_at: Some(chrono::Utc::now().naive_utc()),
-            ..task
+        Ok(Some(ClaimedSyncTask {
+            task: SyncTaskRow {
+                status: "running".to_string(),
+                attempts: task.attempts + 1,
+                started_at: Some(chrono::Utc::now().naive_utc()),
+                ..task
+            },
+            lock,
         }))
     }
 
-    async fn complete_sync_task(&self, id: i64, error: Option<&str>) -> Result<()> {
-        match error {
-            None => {
-                sqlx::query!(
-                    r#"UPDATE sync_tasks
-                       SET status = 'done', finished_at = NOW(), error = NULL
-                       WHERE id = ?"#,
-                    id
-                )
-                .execute(&self.pool)
-                .await?;
-            }
-            Some(err) => {
-                let task = sqlx::query_as!(
-                    SyncTaskRow,
-                    r#"SELECT id, name, source, status, attempts, max_attempts, error,
-                              created_at, started_at, finished_at
-                       FROM sync_tasks WHERE id = ?"#,
-                    id
-                )
-                .fetch_one(&self.pool)
-                .await?;
-
-                if task.attempts < task.max_attempts {
-                    sqlx::query!(
-                        r#"UPDATE sync_tasks
-                           SET status = 'pending', started_at = NULL, error = ?
-                           WHERE id = ?"#,
-                        err,
-                        id
-                    )
-                    .execute(&self.pool)
-                    .await?;
-                } else {
-                    sqlx::query!(
-                        r#"UPDATE sync_tasks
-                           SET status = 'failed', finished_at = NOW(), error = ?
-                           WHERE id = ?"#,
-                        err,
-                        id
-                    )
-                    .execute(&self.pool)
-                    .await?;
-                }
-            }
-        }
+    async fn complete_sync_task(
+        &self,
+        claim: &mut ClaimedSyncTask,
+        error: Option<&str>,
+    ) -> Result<()> {
+        let id = claim.task.id;
+        let status = match error {
+            None => "done",
+            Some(_) if claim.task.attempts < claim.task.max_attempts => "pending",
+            Some(_) => "failed",
+        };
+        sqlx::query!(
+            r#"UPDATE sync_tasks
+               SET status = ?, error = ?,
+                   started_at = IF(? = 'pending', NULL, started_at),
+                   finished_at = IF(? = 'pending', NULL, NOW())
+               WHERE id = ?"#,
+            status,
+            error,
+            status,
+            status,
+            id
+        )
+        .execute(claim.lock.connection().await?)
+        .await?;
         Ok(())
     }
 
     async fn requeue_stale_tasks(&self, timeout_secs: u64) -> Result<u64> {
         let timeout_secs = timeout_secs as i64;
-        let result = sqlx::query!(
-            r#"UPDATE sync_tasks SET status = 'pending', started_at = NULL
+        let tasks = sqlx::query!(
+            r#"SELECT id FROM sync_tasks
                WHERE status = 'running'
                  AND started_at < DATE_SUB(NOW(), INTERVAL ? SECOND)"#,
             timeout_secs
         )
-        .execute(&self.pool)
+        .fetch_all(&self.pool)
         .await?;
-        Ok(result.rows_affected())
+        let mut requeued = 0;
+        for task in tasks {
+            let Some(mut lock) = self
+                .try_acquire_process_lock(&format!("sync-task:{}", task.id))
+                .await?
+            else {
+                continue;
+            };
+            requeued += sqlx::query!(
+                r#"UPDATE sync_tasks SET status = 'pending', started_at = NULL
+                   WHERE id = ? AND status = 'running'
+                     AND started_at < DATE_SUB(NOW(), INTERVAL ? SECOND)"#,
+                task.id,
+                timeout_secs
+            )
+            .execute(lock.connection().await?)
+            .await?
+            .rows_affected();
+            lock.release().await?;
+        }
+        Ok(requeued)
     }
 
     async fn count_tasks_by_status(&self) -> Result<HashMap<String, i64>> {
@@ -1753,7 +1771,8 @@ impl Repository for MysqlRepository {
 
     // ── sync_tasks ──
 
-    async fn fail_task_no_retry(&self, id: i64, error: &str) -> Result<()> {
+    async fn fail_task_no_retry(&self, claim: &mut ClaimedSyncTask, error: &str) -> Result<()> {
+        let id = claim.task.id;
         sqlx::query!(
             r#"UPDATE sync_tasks
                SET status = 'failed', attempts = max_attempts,
@@ -1762,7 +1781,7 @@ impl Repository for MysqlRepository {
             error,
             id
         )
-        .execute(&self.pool)
+        .execute(claim.lock.connection().await?)
         .await?;
         Ok(())
     }
@@ -2678,6 +2697,9 @@ async fn sync_tags_tx(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod sync_tests;
 
 #[cfg(test)]
 mod tests {

@@ -82,6 +82,8 @@ async fn poll_once(
                 log::debug!(action = "enqueue_dedup"; "skipped, pending task exists source=poller name={name}");
             }
             Err(e) => {
+                // Keep advancing the cursor to avoid blocking the changes feed on enqueue failures.
+                // Manually retry failed packages via PUT /npm/-/package/{fullname}/syncs.
                 log::warn!(action = "enqueue_error"; "failed to enqueue name={name}: {e:#}");
             }
         }

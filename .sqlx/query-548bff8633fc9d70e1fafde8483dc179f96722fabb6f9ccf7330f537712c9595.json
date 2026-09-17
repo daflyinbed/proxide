@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE sync_tasks\n               SET status = ?, error = ?,\n                   started_at = IF(? = 'pending', NULL, started_at),\n                   finished_at = IF(? = 'pending', NULL, NOW())\n               WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "548bff8633fc9d70e1fafde8483dc179f96722fabb6f9ccf7330f537712c9595"
+}

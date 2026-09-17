@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE sync_tasks SET status = 'pending', started_at = NULL\n                   WHERE id = ? AND status = 'running'\n                     AND started_at < DATE_SUB(NOW(), INTERVAL ? SECOND)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "c6c71a0143651448fe85189487eaa5e7a7bfe23f2429fb5e398058dbe8c5f4e4"
+}

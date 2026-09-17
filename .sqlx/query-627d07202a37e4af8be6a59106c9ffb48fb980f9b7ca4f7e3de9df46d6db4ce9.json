@@ -1,0 +1,24 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT id FROM sync_tasks\n               WHERE status = 'running'\n                 AND started_at < DATE_SUB(NOW(), INTERVAL ? SECOND)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL | PRIMARY_KEY | AUTO_INCREMENT",
+          "max_size": 20
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "627d07202a37e4af8be6a59106c9ffb48fb980f9b7ca4f7e3de9df46d6db4ce9"
+}

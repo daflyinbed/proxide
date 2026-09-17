@@ -8,12 +8,12 @@ use dashmap::mapref::entry::Entry;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockOwner {
-    Sync,
     Publish,
     Access,
 }
@@ -21,7 +21,6 @@ pub enum LockOwner {
 impl std::fmt::Display for LockOwner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LockOwner::Sync => write!(f, "sync"),
             LockOwner::Publish => write!(f, "publish"),
             LockOwner::Access => write!(f, "modified"),
         }
@@ -344,7 +343,7 @@ impl AppState {
     pub async fn new(config: Config) -> Result<Self> {
         let repo = MysqlRepository::new(&config.database, &config.storage).await?;
         tokio::fs::create_dir_all(&config.server.tarball_cache_dir).await?;
-        let http = reqwest::Client::new();
+        let http = build_http_client(Duration::from_secs(30), Duration::from_secs(30 * 60))?;
 
         let search = SearchIndex::new(&config.search).await?.map(Arc::new);
         if let Some(ref idx) = search
@@ -374,18 +373,86 @@ impl AppState {
     }
 }
 
+fn build_http_client(read_timeout: Duration, request_timeout: Duration) -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(read_timeout)
+        .timeout(request_timeout)
+        .build()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn assert_http_timeout(send_headers: bool, drip_body: bool) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            socket.read(&mut request).await.unwrap();
+            if send_headers {
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+            if drip_body {
+                loop {
+                    if socket.write_all(b"x").await.is_err() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            } else {
+                std::future::pending::<()>().await;
+            }
+        });
+        let (read_timeout, request_timeout) = if drip_body {
+            (Duration::from_secs(5), Duration::from_millis(150))
+        } else {
+            (Duration::from_millis(100), Duration::from_secs(5))
+        };
+        let client = build_http_client(read_timeout, request_timeout).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(2), async {
+            client.get(url).send().await?.bytes().await
+        })
+        .await;
+        server.abort();
+        let _ = server.await;
+        assert!(
+            result
+                .expect("HTTP request did not time out")
+                .unwrap_err()
+                .is_timeout()
+        );
+    }
+
+    #[tokio::test]
+    async fn http_timeout_waiting_for_headers() {
+        assert_http_timeout(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn http_timeout_reading_stalled_body() {
+        assert_http_timeout(true, false).await;
+    }
+
+    #[tokio::test]
+    async fn http_timeout_limits_continuously_streaming_body() {
+        assert_http_timeout(true, true).await;
+    }
 
     #[test]
     fn package_lock_returns_owner_and_unlocks_on_drop() {
         let lock = PackageLock::new();
-        let guard = lock.try_guard("pkg", LockOwner::Sync).unwrap();
+        let guard = lock.try_guard("pkg", LockOwner::Publish).unwrap();
 
         assert_eq!(
-            lock.try_guard("pkg", LockOwner::Publish).err(),
-            Some(LockOwner::Sync)
+            lock.try_guard("pkg", LockOwner::Access).err(),
+            Some(LockOwner::Publish)
         );
 
         drop(guard);

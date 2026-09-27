@@ -1,0 +1,24 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT package_id FROM search_jobs",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "package_id",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL | MULTIPLE_KEY | NO_DEFAULT_VALUE",
+          "max_size": 20
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c5343430d4cb319a3c8398badb23d8c79fe569841b4b7b88cbdac99254b37010"
+}

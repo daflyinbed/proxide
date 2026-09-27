@@ -1,0 +1,24 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT paused FROM search_state WHERE id = 1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "paused",
+        "type_info": {
+          "type": "Tiny",
+          "flags": "NOT_NULL",
+          "max_size": 1
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "52963a62767b3bf7604c68a6b54f1ef65442bef074a23d46a7db23f72cd1f5ac"
+}

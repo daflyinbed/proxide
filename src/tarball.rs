@@ -461,6 +461,23 @@ pub(crate) async fn acquire(
         return stream_storage_tarball(state, dist_id).await;
     }
 
+    if state
+        .config
+        .auth
+        .namespace_policy()
+        .map_err(WebError::CustomApiError)?
+        .classify(fullname)
+        .map_err(WebError::CustomApiError)?
+        == crate::namespace::Origin::Local
+    {
+        return Err(WebError::NotFound("local tarball is unavailable".into()));
+    }
+    state
+        .repo
+        .get_package_by_name(fullname)
+        .await
+        .map_err(WebError::CustomApiError)?;
+
     let inflight_key = format!("{fullname}@{}", version.version);
     let cache_file_path = tarball_cache_path(&state.config.server.tarball_cache_dir);
     let (inflight, is_leader) = state

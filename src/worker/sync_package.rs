@@ -33,9 +33,18 @@ pub async fn sync_package(
     config: &Config,
     claim: &mut ClaimedSyncTask,
     client: &reqwest::Client,
-    search: Option<&SearchIndex>,
+    _search: Option<&SearchIndex>,
 ) -> Result<(), SyncPackageError> {
+    if config.worker.upstream_name.is_empty() {
+        return Err(anyhow::anyhow!("worker.upstreamName must not be empty").into());
+    }
     let fullname = claim.task.name.clone();
+    if config.auth.namespace_policy()?.classify(&fullname)? == crate::namespace::Origin::Local {
+        return Err(SyncPackageError::LocallyOwned(format!(
+            "{fullname} belongs to a local namespace"
+        )));
+    }
+    let before = repo.get_package_by_name(&fullname).await?;
 
     let mut request = client
         .get(format!("{}/{fullname}", config.worker.upstream_registry))
@@ -48,6 +57,11 @@ pub async fn sync_package(
     let resp = request.send().await.context("failed to fetch upstream")?;
 
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        if claim.task.source == "poller-delete" {
+            repo.commit_upstream_delete(claim, &config.worker.upstream_name, before.as_ref())
+                .await?;
+            return Ok(());
+        }
         return Err(SyncPackageError::Other(anyhow::anyhow!(
             "package {fullname} not found upstream"
         )));
@@ -150,17 +164,6 @@ pub async fn sync_package(
                 SyncPackageError::Other(error)
             }
         })?;
-
-    if let Some(idx) = search {
-        crate::search::upsert_search_document(
-            &**repo,
-            idx,
-            result.package_id,
-            "public",
-            &packument,
-        )
-        .await;
-    }
 
     log::info!(
         action = "sync_done";

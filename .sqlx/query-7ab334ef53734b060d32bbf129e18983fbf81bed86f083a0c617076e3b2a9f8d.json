@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO namespaces (name, user_id) VALUES ('alice', ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "7ab334ef53734b060d32bbf129e18983fbf81bed86f083a0c617076e3b2a9f8d"
+}

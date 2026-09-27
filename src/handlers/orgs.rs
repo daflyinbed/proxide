@@ -1,5 +1,6 @@
+use crate::authorization::PermissionMutation;
 use crate::error::{WebError, WebResult};
-use crate::middleware::auth::{AuthContext, OptionalAuth, RequireAuth, is_admin};
+use crate::middleware::auth::{AuthContext, OptionalAuth, RequireAnyAuth, RequireAuth};
 use crate::repository::{OrgMemberRow, OrganizationRow};
 use crate::state::AppState;
 use axum::Json;
@@ -8,8 +9,6 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use utoipa::ToSchema;
-
-const DEVELOPERS_TEAM: &str = "developers";
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct OrgMemberRequest {
@@ -36,6 +35,29 @@ async fn resolve_org_membership(
     auth: &AuthContext,
     org_name: &str,
 ) -> WebResult<(OrganizationRow, Option<OrgMemberRow>)> {
+    state
+        .config
+        .auth
+        .namespace_policy()
+        .map_err(WebError::CustomApiError)?
+        .require_local_scope(org_name)
+        .map_err(WebError::CustomApiError)?;
+    if !auth.allows_scope(Some(org_name))? {
+        return Err(WebError::Forbidden(
+            "token scope does not allow this organization".into(),
+        ));
+    }
+    let ns = state
+        .repo
+        .get_namespace(org_name)
+        .await
+        .map_err(WebError::CustomApiError)?
+        .ok_or_else(|| WebError::NotFound("organization namespace not found".into()))?;
+    if ns.disabled != 0 || ns.org_id.is_none() {
+        return Err(WebError::NotFound(
+            "organization namespace not found".into(),
+        ));
+    }
     let org = state
         .repo
         .get_org_by_name(org_name)
@@ -122,7 +144,7 @@ pub async fn require_org_member(
 )]
 pub async fn roster(
     State(state): State<AppState>,
-    RequireAuth(auth): RequireAuth,
+    RequireAnyAuth(auth): RequireAnyAuth,
     Path(org): Path<String>,
 ) -> WebResult<Json<serde_json::Value>> {
     let org_row = require_org_member(&state, &auth, &org).await?;
@@ -176,16 +198,18 @@ pub async fn set_member(
             ))
         })?;
 
-    let applied = state
+    state
         .repo
-        .set_org_member_role_and_join_developers(org_row.id, user.id, role, DEVELOPERS_TEAM)
+        .apply_permission_mutation(
+            &auth.administrator(),
+            PermissionMutation::SetMember {
+                org_id: org_row.id,
+                user_id: user.id,
+                role: Some(role.into()),
+            },
+        )
         .await
         .map_err(WebError::CustomApiError)?;
-    if !applied {
-        return Err(WebError::Conflict(format!(
-            "cannot demote the last owner of organization \"{org_name}\""
-        )));
-    }
 
     let size = state
         .repo
@@ -256,16 +280,18 @@ pub async fn rm_member(
             ))
         })?;
 
-    let removed = state
+    state
         .repo
-        .remove_org_member_cascade(org_row.id, user.id)
+        .apply_permission_mutation(
+            &auth.administrator(),
+            PermissionMutation::SetMember {
+                org_id: org_row.id,
+                user_id: user.id,
+                role: None,
+            },
+        )
         .await
         .map_err(WebError::CustomApiError)?;
-    if !removed {
-        return Err(WebError::Conflict(format!(
-            "cannot remove the last owner of organization \"{org_name}\""
-        )));
-    }
 
     log::info!(
         action = "org_rm_member";
@@ -305,44 +331,39 @@ pub async fn org_packages(
         }
     };
 
-    let is_admin_viewer = auth
-        .as_ref()
-        .is_some_and(|a| is_admin(&a.user, &state.config.auth.admins));
-
-    let viewer_id = auth.as_ref().map(|a| a.user.id).unwrap_or(0);
-
-    let pkgs = if is_admin_viewer {
-        state
-            .repo
-            .list_all_packages_in_org(org_row.id)
-            .await
-            .map_err(WebError::CustomApiError)?
-    } else {
-        state
-            .repo
-            .list_packages_in_org_viewable(org_row.id, viewer_id)
-            .await
-            .map_err(WebError::CustomApiError)?
-    };
-
-    let write_map = if is_admin_viewer {
-        pkgs.iter().map(|p| (p.id, true)).collect()
-    } else {
-        state
-            .repo
-            .list_org_package_viewer_permissions(org_row.id, viewer_id)
-            .await
-            .map_err(WebError::CustomApiError)?
-    };
-
+    let viewer_id = auth.as_ref().map_or(0, |auth| auth.user.id);
+    let pkgs = state
+        .repo
+        .list_all_packages_in_org(org_row.id)
+        .await
+        .map_err(WebError::CustomApiError)?;
+    let permissions = state
+        .repo
+        .batch_package_permissions(viewer_id, &pkgs.iter().map(|p| p.id).collect::<Vec<_>>())
+        .await
+        .map_err(WebError::CustomApiError)?;
     let mut res: BTreeMap<String, String> = BTreeMap::new();
     for pkg in pkgs {
-        let level = if write_map.get(&pkg.id).copied().unwrap_or(false) {
-            "write"
-        } else {
-            "read"
-        };
-        res.insert(pkg.name, level.to_string());
+        let allowed = auth
+            .as_ref()
+            .map(|auth| auth.allows_scope(pkg.scope.as_deref()))
+            .transpose()?
+            .unwrap_or(true);
+        if let Some(permission) = permissions.get(&pkg.id) {
+            if (permission.read && (pkg.is_public() || allowed))
+                || (permission.manage_access && allowed)
+            {
+                res.insert(
+                    pkg.name,
+                    if permission.write && allowed {
+                        "write"
+                    } else {
+                        "read"
+                    }
+                    .into(),
+                );
+            }
+        }
     }
     Ok(Json(serde_json::to_value(res).unwrap()))
 }

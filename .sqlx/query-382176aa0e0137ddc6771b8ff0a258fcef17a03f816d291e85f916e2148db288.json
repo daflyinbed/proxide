@@ -1,0 +1,24 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT role FROM org_members WHERE org_id = ? AND user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "role",
+        "type_info": {
+          "type": "VarString",
+          "flags": "NOT_NULL",
+          "max_size": 64
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "382176aa0e0137ddc6771b8ff0a258fcef17a03f816d291e85f916e2148db288"
+}

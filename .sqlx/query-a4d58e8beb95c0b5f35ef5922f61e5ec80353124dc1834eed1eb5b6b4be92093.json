@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE search_state SET rebuilding = FALSE WHERE id = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "a4d58e8beb95c0b5f35ef5922f61e5ec80353124dc1834eed1eb5b6b4be92093"
+}

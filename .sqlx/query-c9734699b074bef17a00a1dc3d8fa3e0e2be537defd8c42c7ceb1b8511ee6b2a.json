@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "DELETE FROM search_batches",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "c9734699b074bef17a00a1dc3d8fa3e0e2be537defd8c42c7ceb1b8511ee6b2a"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE search_state SET refresh_cursor = ? WHERE id = 1 AND refresh_cursor = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0ca6556ce0b606a26314c20fa7286037b896d5a5f2de1360fc92efb07eed15df"
+}

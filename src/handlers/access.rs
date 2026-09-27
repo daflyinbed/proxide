@@ -1,15 +1,13 @@
+use crate::authorization::PermissionMutation;
 use crate::error::{WebError, WebResult};
-use crate::handlers::orgs::{require_org_manager, require_org_member};
+use crate::handlers::orgs::require_org_member;
 use crate::handlers::{ensure_local_package, lock_package};
 use crate::middleware::auth::{
-    OptionalAuth, RequireAuth, ensure_package_readable, ensure_package_readable_with_auth,
-    ensure_package_write_access, is_admin,
+    OptionalAuth, RequireAnyAuth, RequireAuth, ensure_package_access_manager, package_permissions,
 };
-use crate::npm::types::Packument;
 use crate::state::{AppState, LockOwner};
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -29,7 +27,7 @@ use utoipa::ToSchema;
 )]
 pub async fn list_collaborators(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    OptionalAuth(auth): OptionalAuth,
     Path(fullname): Path<String>,
 ) -> WebResult<Json<serde_json::Value>> {
     let pkg = state
@@ -39,18 +37,17 @@ pub async fn list_collaborators(
         .map_err(WebError::CustomApiError)?
         .ok_or_else(|| WebError::NotFound(format!("{fullname} not found")))?;
 
-    ensure_package_readable(&state, &headers, &pkg).await?;
+    let permissions = package_permissions(&state, auth.as_ref(), &pkg).await?;
+    if !permissions.read && !permissions.manage_access {
+        return Err(WebError::NotFound("package not found".into()));
+    }
 
-    let maintainers = state
+    let collaborators = state
         .repo
-        .list_maintainers(pkg.id)
+        .list_collaborator_permissions(pkg.id)
         .await
         .map_err(WebError::CustomApiError)?;
-
-    let mut res: BTreeMap<String, String> = BTreeMap::new();
-    for m in maintainers {
-        res.insert(m.name, "write".to_string());
-    }
+    let res: BTreeMap<String, String> = collaborators.into_iter().collect();
     Ok(Json(serde_json::to_value(res).unwrap()))
 }
 
@@ -66,32 +63,36 @@ pub async fn build_user_packages(
         .map_err(WebError::CustomApiError)?
         .ok_or_else(|| WebError::NotFound(format!("User \"{username}\" not found")))?;
 
-    let is_admin_viewer = auth.is_some_and(|a| is_admin(&a.user, &state.config.auth.admins));
-    let is_self = auth.is_some_and(|a| a.user.id == user.id);
-
-    let pkgs = if is_self || is_admin_viewer {
-        state
-            .repo
-            .list_packages_by_user_id(user.id)
-            .await
-            .map_err(WebError::CustomApiError)?
-    } else if let Some(a) = auth {
-        state
-            .repo
-            .list_packages_by_user_id_readable(user.id, a.user.id)
-            .await
-            .map_err(WebError::CustomApiError)?
-    } else {
-        state
-            .repo
-            .list_packages_by_user_id_readable(user.id, 0)
-            .await
-            .map_err(WebError::CustomApiError)?
-    };
-
+    let pkgs = state
+        .repo
+        .list_packages_by_user_id(user.id)
+        .await
+        .map_err(WebError::CustomApiError)?;
+    let target_permissions = state
+        .repo
+        .batch_package_permissions(user.id, &pkgs.iter().map(|p| p.id).collect::<Vec<_>>())
+        .await
+        .map_err(WebError::CustomApiError)?;
+    let viewer_permissions = state
+        .repo
+        .batch_package_permissions(
+            auth.map_or(0, |a| a.user.id),
+            &pkgs.iter().map(|p| p.id).collect::<Vec<_>>(),
+        )
+        .await
+        .map_err(WebError::CustomApiError)?;
     let mut res: BTreeMap<String, String> = BTreeMap::new();
     for pkg in pkgs {
-        res.insert(pkg.name, "write".to_string());
+        let token_allowed = auth
+            .map(|a| a.allows_scope(pkg.scope.as_deref()))
+            .transpose()?
+            .unwrap_or(true);
+        if viewer_permissions.get(&pkg.id).is_some_and(|p| p.read)
+            && (pkg.is_public() || token_allowed)
+        {
+            let write = target_permissions.get(&pkg.id).is_some_and(|p| p.write);
+            res.insert(pkg.name, if write { "write" } else { "read" }.into());
+        }
     }
     Ok(Json(serde_json::to_value(res).unwrap()))
 }
@@ -130,7 +131,7 @@ pub async fn list_packages_by_user(
 )]
 pub async fn get_visibility(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    OptionalAuth(auth): OptionalAuth,
     Path(fullname): Path<String>,
 ) -> WebResult<Json<VisibilityResponse>> {
     let pkg = state
@@ -140,7 +141,10 @@ pub async fn get_visibility(
         .map_err(WebError::CustomApiError)?
         .ok_or_else(|| WebError::NotFound(format!("{fullname} not found")))?;
 
-    ensure_package_readable(&state, &headers, &pkg).await?;
+    let permissions = package_permissions(&state, auth.as_ref(), &pkg).await?;
+    if !permissions.read && !permissions.manage_access {
+        return Err(WebError::NotFound("package not found".into()));
+    }
 
     Ok(Json(VisibilityResponse {
         public: pkg.is_public(),
@@ -181,7 +185,6 @@ pub struct AccessResponse {
 )]
 pub async fn set_access(
     State(state): State<AppState>,
-    headers: HeaderMap,
     RequireAuth(auth): RequireAuth,
     Path(fullname): Path<String>,
     Json(body): Json<AccessRequest>,
@@ -206,52 +209,28 @@ pub async fn set_access(
         .await
         .map_err(WebError::CustomApiError)?
         .ok_or_else(|| WebError::NotFound(format!("{fullname} not found")))?;
-    ensure_package_readable(&state, &headers, &pkg).await?;
+
     ensure_local_package(pkg.source.as_deref(), &fullname)?;
     if pkg.scope.is_none() && normalized != "public" {
         return Err(WebError::BadRequest(
             "unscoped packages are always public; restricted access requires a scope".to_string(),
         ));
     }
-    ensure_package_write_access(&state, &auth, &pkg).await?;
+    ensure_package_access_manager(&state, &auth, &pkg).await?;
 
     let pkg_id = pkg.id;
-    let full_dist_id = pkg.full_dist_id;
-
-    if normalized == "restricted"
-        && let Some(idx) = &state.search
-    {
-        idx.remove_package_and_wait(pkg_id)
-            .await
-            .map_err(WebError::CustomApiError)?;
-    }
 
     state
         .repo
-        .set_package_access(pkg_id, normalized)
+        .apply_permission_mutation(
+            &auth.administrator(),
+            PermissionMutation::SetAccess {
+                package_id: pkg_id,
+                access: normalized.into(),
+            },
+        )
         .await
         .map_err(WebError::CustomApiError)?;
-
-    if normalized == "public"
-        && let Some(idx) = &state.search
-        && let Some(full_dist_id) = full_dist_id
-    {
-        let reindex_result: Result<(), anyhow::Error> = async {
-            let (bytes, _) = state.repo.get_content(full_dist_id).await?;
-            let packument: Packument = serde_json::from_slice(&bytes)?;
-            crate::search::upsert_search_document_and_wait(
-                &*state.repo,
-                idx,
-                pkg_id,
-                normalized,
-                &packument,
-            )
-            .await?;
-            Ok(())
-        }
-        .await;
-        reindex_result.map_err(WebError::CustomApiError)?;
-    }
 
     log::info!(
         action = "set_access";
@@ -288,20 +267,6 @@ async fn resolve_team(
         .ok_or_else(|| WebError::NotFound(format!("Team \"{scope}:{team}\" not found")))
 }
 
-async fn require_team_package_manager(
-    state: &AppState,
-    auth: &crate::middleware::auth::AuthContext,
-    scope: &str,
-) -> WebResult<()> {
-    if require_org_manager(state, auth, scope).await.is_ok() {
-        return Ok(());
-    }
-    Err(WebError::Forbidden(format!(
-        "\"{}\" is not an owner or admin of organization \"{scope}\"",
-        auth.user.name
-    )))
-}
-
 #[utoipa::path(
     get,
     tag = "registry",
@@ -319,7 +284,7 @@ async fn require_team_package_manager(
 )]
 pub async fn list_team_packages(
     State(state): State<AppState>,
-    RequireAuth(auth): RequireAuth,
+    RequireAnyAuth(auth): RequireAnyAuth,
     Path((scope, team)): Path<(String, String)>,
 ) -> WebResult<Json<serde_json::Value>> {
     require_org_member(&state, &auth, &scope).await?;
@@ -331,10 +296,17 @@ pub async fn list_team_packages(
         .map_err(WebError::CustomApiError)?;
 
     let mut res: BTreeMap<String, String> = BTreeMap::new();
+    let ids: Vec<_> = pkgs.iter().map(|(pkg, _)| pkg.id).collect();
+    let permissions = state
+        .repo
+        .batch_package_permissions(auth.user.id, &ids)
+        .await
+        .map_err(WebError::CustomApiError)?;
     for (pkg, perm) in pkgs {
-        if ensure_package_readable_with_auth(&state, &auth, &pkg)
-            .await
-            .is_ok()
+        let permission = permissions.get(&pkg.id).cloned().unwrap_or_default();
+        let allowed_scope = auth.allows_scope(pkg.scope.as_deref())?;
+        if (permission.read && (pkg.is_public() || allowed_scope))
+            || (permission.manage_access && allowed_scope)
         {
             res.insert(pkg.name, perm);
         }
@@ -388,7 +360,9 @@ pub async fn grant_team_package(
         .get_package_by_name(&body.package)
         .await
         .map_err(WebError::CustomApiError)?
-        .ok_or_else(|| WebError::NotFound(format!("Package \"{}\" not found", body.package)))?;
+        .ok_or_else(|| WebError::NotFound(format!("{} not found", body.package)))?;
+
+    ensure_package_access_manager(&state, &auth, &pkg).await?;
 
     if pkg.source.is_some() {
         return Err(WebError::Forbidden(format!(
@@ -404,11 +378,16 @@ pub async fn grant_team_package(
         )));
     }
 
-    require_team_package_manager(&state, &auth, &scope).await?;
-
     state
         .repo
-        .grant_team_permission(pkg.id, team_row.id, permission)
+        .apply_permission_mutation(
+            &auth.administrator(),
+            PermissionMutation::GrantTeam {
+                package_id: pkg.id,
+                team_id: team_row.id,
+                permission: Some(permission.into()),
+            },
+        )
         .await
         .map_err(WebError::CustomApiError)?;
 
@@ -452,7 +431,9 @@ pub async fn revoke_team_package(
         .get_package_by_name(&body.package)
         .await
         .map_err(WebError::CustomApiError)?
-        .ok_or_else(|| WebError::NotFound(format!("Package \"{}\" not found", body.package)))?;
+        .ok_or_else(|| WebError::NotFound(format!("{} not found", body.package)))?;
+
+    ensure_package_access_manager(&state, &auth, &pkg).await?;
 
     if pkg.source.is_some() {
         return Err(WebError::Forbidden(format!(
@@ -468,11 +449,16 @@ pub async fn revoke_team_package(
         )));
     }
 
-    require_team_package_manager(&state, &auth, &scope).await?;
-
     state
         .repo
-        .revoke_team_permission(pkg.id, team_row.id)
+        .apply_permission_mutation(
+            &auth.administrator(),
+            PermissionMutation::GrantTeam {
+                package_id: pkg.id,
+                team_id: team_row.id,
+                permission: None,
+            },
+        )
         .await
         .map_err(WebError::CustomApiError)?;
 
@@ -482,5 +468,79 @@ pub async fn revoke_team_package(
         body.package, auth.user.name
     );
 
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UserPermissionRequest {
+    pub permission: String,
+}
+
+async fn change_user_permission(
+    state: &AppState,
+    auth: &crate::middleware::auth::AuthContext,
+    fullname: &str,
+    username: &str,
+    permission: Option<String>,
+) -> WebResult<()> {
+    let pkg = state
+        .repo
+        .get_package_by_name(fullname)
+        .await
+        .map_err(WebError::CustomApiError)?
+        .ok_or_else(|| WebError::NotFound(format!("{fullname} not found")))?;
+    crate::middleware::auth::ensure_package_write_access(state, auth, &pkg).await?;
+    let user = state
+        .repo
+        .get_user_by_name(username)
+        .await
+        .map_err(WebError::CustomApiError)?
+        .ok_or_else(|| WebError::NotFound("local user not found".into()))?;
+    state
+        .repo
+        .apply_permission_mutation(
+            &auth.administrator(),
+            PermissionMutation::GrantUser {
+                package_id: pkg.id,
+                user_id: user.id,
+                permission,
+            },
+        )
+        .await
+        .map_err(WebError::CustomApiError)?;
+    Ok(())
+}
+
+#[utoipa::path(
+    put,
+    tag = "registry",
+    path = "/-/package/{fullname}/collaborators/{username}",
+    params(("fullname" = String, Path), ("username" = String, Path)),
+    request_body = UserPermissionRequest,
+    responses((status = OK, body = AccessResponse), (status = FORBIDDEN, body = crate::error::ApiErrorDetail)),
+)]
+pub async fn grant_user_permission(
+    State(state): State<AppState>,
+    RequireAuth(auth): RequireAuth,
+    Path((fullname, username)): Path<(String, String)>,
+    Json(body): Json<UserPermissionRequest>,
+) -> WebResult<Json<AccessResponse>> {
+    change_user_permission(&state, &auth, &fullname, &username, Some(body.permission)).await?;
+    Ok(Json(AccessResponse { ok: true }))
+}
+
+#[utoipa::path(
+    delete,
+    tag = "registry",
+    path = "/-/package/{fullname}/collaborators/{username}",
+    params(("fullname" = String, Path), ("username" = String, Path)),
+    responses((status = NO_CONTENT), (status = FORBIDDEN, body = crate::error::ApiErrorDetail)),
+)]
+pub async fn revoke_user_permission(
+    State(state): State<AppState>,
+    RequireAuth(auth): RequireAuth,
+    Path((fullname, username)): Path<(String, String)>,
+) -> WebResult<StatusCode> {
+    change_user_permission(&state, &auth, &fullname, &username, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }

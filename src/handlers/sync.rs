@@ -21,6 +21,19 @@ pub async fn trigger_sync(
     State(state): State<AppState>,
     Path(fullname): Path<String>,
 ) -> WebResult<Json<SyncResponse>> {
+    if state
+        .config
+        .auth
+        .namespace_policy()
+        .map_err(WebError::CustomApiError)?
+        .classify(&fullname)
+        .map_err(WebError::CustomApiError)?
+        == crate::namespace::Origin::Local
+    {
+        return Err(WebError::Forbidden(
+            "local namespaces cannot be synchronized".into(),
+        ));
+    }
     match state.repo.enqueue_sync_task(&fullname, "api").await {
         Ok(Some(task_id)) => {
             log::info!(action = "enqueue"; "enqueued sync task source=api name={fullname} task_id={task_id}");

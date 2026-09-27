@@ -1,0 +1,24 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT MAX(id) AS id FROM search_jobs",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "BINARY",
+          "max_size": 20
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "cc8c7a9a573f08d9bdc4f5bf03266d00583b56bc96dd0dd195a58a308dbeec2a"
+}

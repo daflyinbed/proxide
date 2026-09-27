@@ -1,25 +1,67 @@
 pub mod document;
+pub mod rebuild;
+pub mod store;
+pub mod worker;
 
-pub use document::{SearchDocument, build_search_document, sum_downloads, sum_local_downloads};
-
-use anyhow::{Context, Result};
-use meilisearch_sdk::client::Client;
-use meilisearch_sdk::errors::{Error as MeiliError, ErrorCode};
-use meilisearch_sdk::search::SearchResults;
-use meilisearch_sdk::settings::Settings;
-use meilisearch_sdk::tasks::Task;
-
-use crate::config::SearchConfig;
-use crate::npm::types::Packument;
-use crate::repository::Repository;
+use crate::{config::SearchConfig, repository::Repository};
+use anyhow::{Context, Result, bail, ensure};
 use chrono::Datelike;
-
-const REINDEX_BATCH_SIZE: i64 = 500;
-const DOWNLOAD_WINDOW_DAYS: i64 = 365;
+use document::{
+    PublicSearchDocument, build_public_search_document, sum_downloads, sum_local_downloads,
+};
+use reqwest::{Method, StatusCode};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::time::Duration;
 
 pub struct SearchIndex {
-    client: Client,
-    index_uid: String,
+    client: reqwest::Client,
+    base: String,
+    key: String,
+    pub(crate) uid: String,
+    pub config: SearchConfig,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Meilisearch HTTP {status}: {body}")]
+pub struct BackendError {
+    pub status: StatusCode,
+    pub body: Value,
+}
+
+impl BackendError {
+    pub(crate) fn definitive_rejection(&self) -> bool {
+        self.status.is_client_error()
+            && self.status != StatusCode::REQUEST_TIMEOUT
+            && self.body.get("code").is_some_and(Value::is_string)
+            && matches!(
+                self.body.get("type").and_then(Value::as_str),
+                Some("auth" | "invalid_request")
+            )
+    }
+
+    pub fn is(&self, status: StatusCode, code: &str) -> bool {
+        self.status == status && self.body.get("code").and_then(Value::as_str) == Some(code)
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SearchPage {
+    pub hits: Vec<Value>,
+    #[serde(rename = "estimatedTotalHits")]
+    pub total: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RemoteTask {
+    pub uid: u64,
+    pub status: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct TaskPage {
+    pub results: Vec<RemoteTask>,
+    pub next: Option<u64>,
 }
 
 impl SearchIndex {
@@ -27,167 +69,112 @@ impl SearchIndex {
         if !cfg.is_enabled() {
             return Ok(None);
         }
-        let key = if cfg.meili_key.is_empty() {
-            None
-        } else {
-            Some(cfg.meili_key.as_str())
-        };
-        let client = Client::new(&cfg.meili_url, key)
-            .with_context(|| format!("failed to connect to meilisearch at {}", cfg.meili_url))?;
+        ensure!(
+            !cfg.index_name.is_empty()
+                && cfg
+                    .index_name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+            "invalid search index name"
+        );
+        ensure!(
+            cfg.max_inflight > 0
+                && cfg.search_window > 0
+                && cfg.request_timeout_secs > 0
+                && cfg.poll_interval_secs > 0
+                && cfg.rebuild_timeout_secs > 0
+                && cfg.refresh_interval_secs > 0,
+            "search limits must be positive"
+        );
         Ok(Some(Self {
-            client,
-            index_uid: cfg.index_name.clone(),
+            client: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(cfg.request_timeout_secs))
+                .build()?,
+            base: cfg.meili_url.trim_end_matches('/').into(),
+            key: cfg.meili_key.clone(),
+            uid: cfg.index_name.clone(),
+            config: cfg.clone(),
         }))
     }
 
-    pub async fn ensure_index(&self) -> Result<()> {
-        match self.client.create_index(&self.index_uid, Some("id")).await {
-            Ok(task) => {
-                let outcome = task
-                    .wait_for_completion(&self.client, None, None)
-                    .await
-                    .context("index creation task wait failed")?;
-                match outcome {
-                    Task::Succeeded { .. } => {}
-                    Task::Failed { ref content }
-                        if content.error.error_code == ErrorCode::IndexAlreadyExists =>
-                    {
-                        log::info!(
-                            action = "search_init";
-                            "meilisearch index `{}` already exists; proceeding to apply settings",
-                            self.index_uid
-                        );
-                    }
-                    Task::Failed { content } => {
-                        return Err(content.error).context("index creation task failed");
-                    }
-                    other => {
-                        return Err(anyhow::anyhow!(
-                            "index creation task ended in unexpected state: {other:?}"
-                        ));
-                    }
-                }
+    pub(crate) async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value> {
+        let mut request = self.client.request(method, format!("{}{path}", self.base));
+        if !self.key.is_empty() {
+            request = request.bearer_auth(&self.key);
+        }
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        let body: Value = response
+            .json()
+            .await
+            .context("invalid Meilisearch response")?;
+        if !status.is_success() {
+            return Err(BackendError { status, body }.into());
+        }
+        Ok(body)
+    }
+
+    pub(crate) async fn submit(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<u64> {
+        self.request(method, path, body)
+            .await?
+            .get("taskUid")
+            .and_then(Value::as_u64)
+            .context("missing task UID")
+    }
+
+    pub fn settings(&self) -> Value {
+        json!({
+            "searchableAttributes": ["package.name", "package.description", "package.keywords"],
+            "filterableAttributes": ["search_schema_version", "origin", "has_scope", "scope", "access"],
+            "sortableAttributes": ["downloads.upstream", "downloads.local"],
+            "rankingRules": ["words", "typo", "proximity", "attribute", "downloads.upstream:desc", "downloads.local:desc", "exactness"],
+            "pagination": {"maxTotalHits": self.config.search_window},
+            "displayedAttributes": ["*"]
+        })
+    }
+
+    pub async fn verify_settings(&self) -> Result<()> {
+        let settings = self
+            .request(
+                Method::GET,
+                &format!("/indexes/{}/settings", self.uid),
+                None,
+            )
+            .await?;
+        for (name, expected) in self.settings().as_object().unwrap() {
+            let actual = settings.get(name).context("missing index setting")?;
+            if matches!(name.as_str(), "filterableAttributes" | "sortableAttributes") {
+                let mut actual: Vec<String> = serde_json::from_value(actual.clone())?;
+                let mut expected: Vec<String> = serde_json::from_value(expected.clone())?;
+                actual.sort();
+                expected.sort();
+                ensure!(actual == expected, "incompatible index setting: {name}");
+            } else {
+                ensure!(actual == expected, "incompatible index setting: {name}");
             }
-            Err(MeiliError::Meilisearch(e)) if e.error_code == ErrorCode::IndexAlreadyExists => {
-                log::info!(
-                    action = "search_init";
-                    "meilisearch index `{}` already exists; proceeding to apply settings",
-                    self.index_uid
-                );
-            }
-            Err(e) => {
-                return Err(e).context("failed to submit index creation task");
-            }
         }
-
-        let index = self.client.index(&self.index_uid);
-        let settings = Settings::new()
-            .with_searchable_attributes([
-                "package.name",
-                "package.description",
-                "package.keywords",
-                "package.author.name",
-                "package.maintainers.name",
-            ])
-            .with_ranking_rules([
-                "words",
-                "typo",
-                "proximity",
-                "attribute",
-                "downloads.upstream:desc",
-                "downloads.local:desc",
-                "exactness",
-            ])
-            .with_filterable_attributes([
-                "package.scope",
-                "package.deprecated",
-                "package.created",
-                "package.access",
-                "package.maintainers.name",
-            ])
-            .with_sortable_attributes([
-                "downloads.upstream",
-                "downloads.local",
-                "package.date",
-                "package.created",
-            ]);
-        let task = index
-            .set_settings(&settings)
-            .await
-            .context("failed to submit settings task")?;
-        task.wait_for_completion(&self.client, None, None)
-            .await
-            .context("settings task failed")?;
-
+        let metadata = self
+            .request(Method::GET, &format!("/indexes/{}", self.uid), None)
+            .await?;
+        ensure!(
+            metadata.get("primaryKey").and_then(Value::as_str) == Some("id"),
+            "incompatible index primary key"
+        );
         Ok(())
-    }
-
-    pub async fn upsert_package(&self, doc: &SearchDocument) -> Result<()> {
-        let index = self.client.index(&self.index_uid);
-        index
-            .add_or_replace(&[doc], None)
-            .await
-            .context("failed to submit upsert task")?;
-        Ok(())
-    }
-
-    pub async fn upsert_package_and_wait(&self, doc: &SearchDocument) -> Result<()> {
-        let index = self.client.index(&self.index_uid);
-        let task = index
-            .add_or_replace(&[doc], None)
-            .await
-            .context("failed to submit upsert task")?;
-        let outcome = task
-            .wait_for_completion(&self.client, None, None)
-            .await
-            .context("upsert task wait failed")?;
-        match outcome {
-            Task::Succeeded { .. } => Ok(()),
-            Task::Failed { content } => Err(content.error).context("upsert task failed"),
-            other => Err(anyhow::anyhow!(
-                "upsert task ended in unexpected state: {other:?}"
-            )),
-        }
-    }
-
-    pub async fn upsert_many(&self, docs: &[SearchDocument]) -> Result<()> {
-        if docs.is_empty() {
-            return Ok(());
-        }
-        let index = self.client.index(&self.index_uid);
-        index
-            .add_or_replace(docs, None)
-            .await
-            .context("failed to submit batch upsert task")?;
-        Ok(())
-    }
-
-    pub async fn remove_package(&self, package_id: i64) -> Result<()> {
-        let index = self.client.index(&self.index_uid);
-        index
-            .delete_document(&package_id.to_string())
-            .await
-            .context("failed to submit delete task")?;
-        Ok(())
-    }
-
-    pub async fn remove_package_and_wait(&self, package_id: i64) -> Result<()> {
-        let index = self.client.index(&self.index_uid);
-        let task = index
-            .delete_document(&package_id.to_string())
-            .await
-            .context("failed to submit delete task")?;
-        let outcome = task
-            .wait_for_completion(&self.client, None, None)
-            .await
-            .context("delete task wait failed")?;
-        match outcome {
-            Task::Succeeded { .. } => Ok(()),
-            Task::Failed { content } => Err(content.error).context("delete task failed"),
-            other => Err(anyhow::anyhow!(
-                "delete task ended in unexpected state: {other:?}"
-            )),
-        }
     }
 
     pub async fn search(
@@ -195,145 +182,142 @@ impl SearchIndex {
         text: &str,
         offset: usize,
         limit: usize,
-        filter: Option<&str>,
-    ) -> Result<SearchResults<SearchDocument>> {
-        let index = self.client.index(&self.index_uid);
-        let mut query = index.search();
-        query.with_query(text).with_offset(offset).with_limit(limit);
-        if let Some(f) = filter {
-            query.with_filter(f);
-        }
-        let results = query
-            .execute::<SearchDocument>()
-            .await
-            .context("meilisearch query failed")?;
-        Ok(results)
+        filter: &str,
+    ) -> Result<SearchPage> {
+        serde_json::from_value(
+            self.request(
+                Method::POST,
+                &format!("/indexes/{}/search", self.uid),
+                Some(json!({"q": text, "offset": offset, "limit": limit, "filter": filter})),
+            )
+            .await?,
+        )
+        .context("invalid search response")
     }
-}
 
-pub fn unwrap_or_log<T: Default, E: std::fmt::Display>(
-    res: Result<T, E>,
-    ctx: impl FnOnce() -> String,
-) -> T {
-    match res {
-        Ok(v) => v,
-        Err(e) => {
-            log::warn!(
-                action = "search_downloads";
-                "download aggregation query failed ({}): {e:#}",
-                ctx()
-            );
-            T::default()
-        }
+    pub(crate) async fn task(&self, uid: u64) -> Result<RemoteTask> {
+        let task: RemoteTask = serde_json::from_value(
+            self.request(Method::GET, &format!("/tasks/{uid}"), None)
+                .await?,
+        )?;
+        ensure!(task.uid == uid, "task UID mismatch");
+        Ok(task)
     }
-}
 
-fn download_window() -> ((u16, u8), (u16, u8)) {
-    let now = chrono::Utc::now();
-    let start = now - chrono::Duration::days(DOWNLOAD_WINDOW_DAYS);
-    (
-        (start.year() as u16, start.month() as u8),
-        (now.year() as u16, now.month() as u8),
-    )
-}
-
-pub async fn fetch_downloads(repo: &dyn Repository, package_id: i64) -> (u64, u64) {
-    let (start, end) = download_window();
-    let upstream = unwrap_or_log(
-        repo.query_upstream_downloads(package_id, start.0, start.1, end.0, end.1)
-            .await,
-        || format!("upstream downloads, package_id={package_id}"),
-    );
-    let local = unwrap_or_log(
-        repo.query_package_downloads_by_package(package_id, start.0, start.1, end.0, end.1)
-            .await,
-        || format!("local downloads, package_id={package_id}"),
-    );
-    (sum_downloads(&upstream), sum_local_downloads(&local))
-}
-
-pub async fn fetch_local_downloads(repo: &dyn Repository, package_id: i64) -> u64 {
-    let (start, end) = download_window();
-    let local = unwrap_or_log(
-        repo.query_package_downloads_by_package(package_id, start.0, start.1, end.0, end.1)
-            .await,
-        || format!("local downloads, package_id={package_id}"),
-    );
-    sum_local_downloads(&local)
-}
-
-pub async fn upsert_search_document(
-    repo: &dyn Repository,
-    index: &SearchIndex,
-    package_id: i64,
-    access: &str,
-    packument: &Packument,
-) {
-    let (upstream, local) = fetch_downloads(repo, package_id).await;
-    let doc = build_search_document(package_id, packument, upstream, local, access);
-    if let Err(e) = index.upsert_package(&doc).await {
-        log::warn!(
-            action = "search_index_upsert";
-            "package_id={package_id} upsert failed: {e:#}"
-        );
-    }
-}
-
-pub async fn upsert_search_document_and_wait(
-    repo: &dyn Repository,
-    index: &SearchIndex,
-    package_id: i64,
-    access: &str,
-    packument: &Packument,
-) -> Result<()> {
-    let (upstream, local) = fetch_downloads(repo, package_id).await;
-    let doc = build_search_document(package_id, packument, upstream, local, access);
-    index.upsert_package_and_wait(&doc).await
-}
-
-pub async fn reindex_all(repo: &dyn Repository, index: &SearchIndex) -> Result<()> {
-    let mut offset = 0i64;
-
-    loop {
-        let packages = repo.list_packages(offset, REINDEX_BATCH_SIZE).await?;
-        if packages.is_empty() {
-            break;
-        }
-        let batch_len = packages.len();
-
-        let mut docs = Vec::with_capacity(packages.len());
-        for pkg in &packages {
-            let Some(full_dist_id) = pkg.full_dist_id else {
-                continue;
-            };
-            let (bytes, _) = match repo.get_content(full_dist_id).await {
-                Ok(data) => data,
-                Err(e) => {
-                    log::warn!(action = "reindex"; "skip package {} (failed to read manifest): {e:#}", pkg.name);
-                    continue;
+    pub(crate) async fn wait(&self, uid: u64) -> Result<()> {
+        tokio::time::timeout(
+            Duration::from_secs(self.config.rebuild_timeout_secs),
+            async {
+                loop {
+                    match self.task(uid).await?.status.as_str() {
+                        "succeeded" => return Ok(()),
+                        "enqueued" | "processing" => {
+                            tokio::time::sleep(Duration::from_millis(100)).await
+                        }
+                        other => bail!("task {uid} ended as {other}"),
+                    }
                 }
-            };
-            let packument: Packument = match serde_json::from_slice(&bytes) {
-                Ok(p) => p,
-                Err(e) => {
-                    log::warn!(action = "reindex"; "skip package {} (invalid manifest json): {e}", pkg.name);
-                    continue;
-                }
-            };
-            let (upstream, local) = fetch_downloads(repo, pkg.id).await;
-            let doc = build_search_document(pkg.id, &packument, upstream, local, &pkg.access);
-            docs.push(doc);
-        }
-
-        if !docs.is_empty()
-            && let Err(e) = index.upsert_many(&docs).await
-        {
-            log::warn!(action = "reindex"; "batch upsert failed at offset {offset}: {e:#}");
-        }
-        log::info!(action = "reindex"; "processed {} packages (offset {}), {} indexed", batch_len, offset, docs.len());
-
-        offset += REINDEX_BATCH_SIZE;
+            },
+        )
+        .await
+        .context("Meilisearch task wait timed out")?
     }
 
-    Ok(())
+    pub(crate) async fn write(&self, id: i64, doc: Option<&PublicSearchDocument>) -> Result<u64> {
+        match doc {
+            Some(doc) => {
+                self.submit(
+                    Method::POST,
+                    &format!("/indexes/{}/documents", self.uid),
+                    Some(json!([doc])),
+                )
+                .await
+            }
+            None => {
+                self.submit(
+                    Method::DELETE,
+                    &format!("/indexes/{}/documents/{id}", self.uid),
+                    None,
+                )
+                .await
+            }
+        }
+    }
+}
+
+pub(crate) async fn build_current(
+    repo: &dyn Repository,
+    id: i64,
+) -> Result<Option<PublicSearchDocument>> {
+    let store = repo.search_store();
+    let Some(current) = store.current(id).await? else {
+        return Ok(None);
+    };
+    if !current.eligible(&store.policy)? {
+        return Ok(None);
+    }
+    let dist = current
+        .full_dist_id
+        .context("public package has no manifest")?;
+    let (bytes, _) = repo.get_content(dist).await?;
+    let packument = serde_json::from_slice(&bytes)?;
+    let (upstream, local) = fetch_downloads(repo, id).await?;
+    Ok(Some(build_public_search_document(
+        &current,
+        &store.policy,
+        &packument,
+        upstream,
+        local,
+    )?))
+}
+
+async fn fetch_downloads(repo: &dyn Repository, id: i64) -> Result<(u64, u64)> {
+    let end = chrono::Utc::now();
+    let start = end - chrono::Duration::days(364);
+    let upstream = repo
+        .query_upstream_downloads(
+            id,
+            start.year() as u16,
+            start.month() as u8,
+            end.year() as u16,
+            end.month() as u8,
+        )
+        .await?;
+    let local = repo
+        .query_package_downloads_by_package(
+            id,
+            start.year() as u16,
+            start.month() as u8,
+            end.year() as u16,
+            end.month() as u8,
+        )
+        .await?;
+    Ok((
+        sum_downloads(&upstream, start.date_naive(), end.date_naive()),
+        sum_local_downloads(&local, start.date_naive(), end.date_naive()),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_timeouts_are_not_definitive_rejections() {
+        let timeout = BackendError {
+            status: StatusCode::REQUEST_TIMEOUT,
+            body: json!({"code":"timeout","type":"invalid_request"}),
+        };
+        assert!(!timeout.definitive_rejection());
+        let proxy = BackendError {
+            status: StatusCode::BAD_REQUEST,
+            body: json!({"message":"proxy closed the connection"}),
+        };
+        assert!(!proxy.definitive_rejection());
+        let auth = BackendError {
+            status: StatusCode::UNAUTHORIZED,
+            body: json!({"code":"invalid_api_key","type":"auth"}),
+        };
+        assert!(auth.definitive_rejection());
+    }
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO maintainers (package_id, user_id, source) VALUES (?, ?, 'manual')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "baf7dda71f5dd7445ee32e8168436baa7470167d711bd677145c187cb114e283"
+}

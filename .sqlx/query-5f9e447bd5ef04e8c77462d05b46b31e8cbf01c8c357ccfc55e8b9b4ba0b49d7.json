@@ -1,0 +1,24 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT CAST(SUM(revision) AS SIGNED) AS `sum!: i64` FROM packages",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sum!: i64",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "BINARY",
+          "max_size": 21
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "5f9e447bd5ef04e8c77462d05b46b31e8cbf01c8c357ccfc55e8b9b4ba0b49d7"
+}

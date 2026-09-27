@@ -40,6 +40,14 @@ pub struct ApiErrorDetail {
 
 impl From<WebError> for ApiErrorDetail {
     fn from(value: WebError) -> Self {
+        if let WebError::CustomApiError(error) = value {
+            return match error.downcast::<WebError>() {
+                Ok(error) => Self::from(error),
+                Err(error) => Self {
+                    error: WebError::CustomApiError(error).to_string(),
+                },
+            };
+        }
         Self {
             error: value.to_string(),
         }
@@ -49,7 +57,10 @@ impl From<WebError> for ApiErrorDetail {
 impl WebError {
     fn status_code(&self) -> StatusCode {
         match self {
-            Self::CustomApiError(..) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::CustomApiError(error) => error
+                .downcast_ref::<WebError>()
+                .map(Self::status_code)
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             Self::NotFound(..) => StatusCode::NOT_FOUND,
             Self::BadRequest(..) => StatusCode::BAD_REQUEST,
             Self::Unauthorized(..) => StatusCode::UNAUTHORIZED,

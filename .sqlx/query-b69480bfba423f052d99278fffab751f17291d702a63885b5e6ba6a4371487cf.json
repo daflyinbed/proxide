@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO search_requests () VALUES ()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "b69480bfba423f052d99278fffab751f17291d702a63885b5e6ba6a4371487cf"
+}

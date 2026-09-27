@@ -100,7 +100,7 @@ pub async fn version_files(
     let mut response = Json(body).into_response();
     response.headers_mut().insert(
         "cache-control",
-        if resolved.is_public {
+        if resolved.is_public && !resolved.is_local {
             CACHE_META
         } else {
             CACHE_META_PRIVATE

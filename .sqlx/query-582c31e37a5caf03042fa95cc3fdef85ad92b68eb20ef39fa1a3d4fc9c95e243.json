@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO package_tags (package_id, tag, version) VALUES (?, 'latest', '1.0.0')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "582c31e37a5caf03042fa95cc3fdef85ad92b68eb20ef39fa1a3d4fc9c95e243"
+}

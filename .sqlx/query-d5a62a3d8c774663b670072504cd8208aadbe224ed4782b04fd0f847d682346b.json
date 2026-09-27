@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "DELETE FROM teams WHERE id = ? AND org_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "d5a62a3d8c774663b670072504cd8208aadbe224ed4782b04fd0f847d682346b"
+}

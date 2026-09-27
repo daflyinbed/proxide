@@ -345,12 +345,14 @@ pub async fn downloads_point(
         .map(|(_, _, row)| sum_row_days(row, start, end))
         .sum();
 
-    let _ = ensure_upstream_cache(&state, pkg.id, &fullname, start, end).await;
+    if pkg.source.is_some() {
+        let _ = ensure_upstream_cache(&state, pkg.id, &fullname, start, end).await;
+    }
 
     let today = chrono::Utc::now().date_naive();
     let cached_end = today.pred_opt().unwrap_or(today);
 
-    if start <= cached_end {
+    if pkg.source.is_some() && start <= cached_end {
         let eff_end = end.min(cached_end);
         let upstream_rows = state
             .repo
@@ -369,7 +371,7 @@ pub async fn downloads_point(
             .sum::<u64>();
     }
 
-    if end >= today {
+    if pkg.source.is_some() && end >= today {
         let today_start = start.max(today);
         let upstream_data = fetch_upstream_range(&state, &fullname, today_start, end).await?;
         total += upstream_data.iter().map(|d| d.downloads).sum::<u64>();
@@ -457,12 +459,14 @@ pub async fn downloads_range(
         }
     }
 
-    let _ = ensure_upstream_cache(&state, pkg.id, &fullname, start, end).await;
+    if pkg.source.is_some() {
+        let _ = ensure_upstream_cache(&state, pkg.id, &fullname, start, end).await;
+    }
 
     let today = chrono::Utc::now().date_naive();
     let cached_end = today.pred_opt().unwrap_or(today);
 
-    if start <= cached_end {
+    if pkg.source.is_some() && start <= cached_end {
         let eff_end = end.min(cached_end);
         let upstream_rows = state
             .repo
@@ -481,7 +485,7 @@ pub async fn downloads_range(
         }
     }
 
-    if end >= today {
+    if pkg.source.is_some() && end >= today {
         let today_start = start.max(today);
         let upstream_data = fetch_upstream_range(&state, &fullname, today_start, end).await?;
         for entry in &upstream_data {

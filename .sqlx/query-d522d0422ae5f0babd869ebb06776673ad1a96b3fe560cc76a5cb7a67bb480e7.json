@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO sync_tasks (name, source) VALUES (?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "d522d0422ae5f0babd869ebb06776673ad1a96b3fe560cc76a5cb7a67bb480e7"
+}

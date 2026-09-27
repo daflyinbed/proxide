@@ -15,10 +15,12 @@ pub(crate) fn compare_versions(a: &Version, b: &Version) -> Ordering {
     a.cmp(b)
 }
 
+#[cfg(test)]
 pub(crate) fn sort_version_items<T>(items: &mut [T], version: impl Fn(&T) -> &str) {
     items.sort_by_cached_key(|item| parse_version(version(item)));
 }
 
+#[cfg(test)]
 pub(crate) fn sort_versions(versions: &mut [String]) {
     sort_version_items(versions, String::as_str);
 }

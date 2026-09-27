@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO packages (name, scope, description, source, access, namespace_id) VALUES (?, ?, ?, NULL, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "fe311f4d427a334fb6bea676e79ec3e4735b5256d348a12bafda7b35a35ef2f8"
+}

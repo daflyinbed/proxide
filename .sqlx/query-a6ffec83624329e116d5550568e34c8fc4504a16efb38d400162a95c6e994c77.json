@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO namespace_policy (id, digest, scopes) VALUES (1, ?, ?) ON DUPLICATE KEY UPDATE id = id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a6ffec83624329e116d5550568e34c8fc4504a16efb38d400162a95c6e994c77"
+}

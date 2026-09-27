@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE packages SET revision = revision + 1 WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "0957c065fc280c85b0d21d4ac498223c937d785f7eb82a4568c7ad7d4abf1855"
+}

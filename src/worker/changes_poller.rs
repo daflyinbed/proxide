@@ -33,8 +33,9 @@ async fn poll_once(
     config: &Config,
     client: &reqwest::Client,
 ) -> Result<()> {
-    let since = match repo.get_cursor().await? {
-        Some(c) => c.since,
+    let cursor = repo.get_cursor().await?;
+    let since = match &cursor {
+        Some(c) => c.since.clone(),
         None => {
             let initial = fetch_initial_since(config, client).await?;
             log::info!(
@@ -63,33 +64,25 @@ async fn poll_once(
     let changes: ChangesResult = resp.json().await.context("failed to parse changes")?;
 
     let last_seq = changes.last_seq.to_string();
-    let package_names: Vec<String> = changes
+    let policy = config.auth.namespace_policy()?;
+    let events: Vec<(String, bool)> = changes
         .results
         .into_iter()
-        .filter(|c| c.deleted != Some(true) && !c.id.starts_with('_'))
-        .map(|c| c.id)
+        .filter(|c| {
+            matches!(
+                policy.classify(&c.id),
+                Ok(crate::namespace::Origin::Upstream)
+            )
+        })
+        .map(|c| (c.id, c.deleted == Some(true)))
         .collect();
-
-    let count = package_names.len();
-    log::info!(action = "poll_changes"; "got {count} changed packages since {since}");
-
-    for name in &package_names {
-        match repo.enqueue_sync_task(name, "poller").await {
-            Ok(Some(task_id)) => {
-                log::info!(action = "enqueue"; "enqueued sync task source=poller name={name} task_id={task_id}");
-            }
-            Ok(None) => {
-                log::debug!(action = "enqueue_dedup"; "skipped, pending task exists source=poller name={name}");
-            }
-            Err(e) => {
-                // Keep advancing the cursor to avoid blocking the changes feed on enqueue failures.
-                // Manually retry failed packages via PUT /npm/-/package/{fullname}/syncs.
-                log::warn!(action = "enqueue_error"; "failed to enqueue name={name}: {e:#}");
-            }
-        }
-    }
-
-    repo.upsert_cursor(&last_seq).await?;
+    repo.enqueue_changes(
+        cursor.as_ref().map(|c| c.since.as_str()),
+        &last_seq,
+        &events,
+    )
+    .await?;
+    log::info!(action = "poll_changes"; "enqueued {} changes since {since}", events.len());
 
     Ok(())
 }

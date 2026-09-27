@@ -1,0 +1,64 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT COUNT(*) AS unconfirmed, CAST(COALESCE(SUM(batch_id IS NULL), 0) AS SIGNED) AS `pending!: i64`, CAST(COALESCE(SUM(attempts > 0), 0) AS SIGNED) AS `failed!: i64`, CAST(COALESCE(SUM(attempts), 0) AS SIGNED) AS `retries!: i64`, COALESCE(TIMESTAMPDIFF(SECOND, MIN(created_at), NOW()), 0) AS `oldest!: i64` FROM search_jobs",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "unconfirmed",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL | BINARY",
+          "max_size": 21
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "pending!: i64",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL | BINARY",
+          "max_size": 21
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "failed!: i64",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL | BINARY",
+          "max_size": 21
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "retries!: i64",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL | BINARY",
+          "max_size": 21
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "oldest!: i64",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL | BINARY",
+          "max_size": 21
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b4ef30f86a9d08001002e1721e38e6b6a6d5c65961e8e579179ea95bcad384e1"
+}

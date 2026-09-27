@@ -1,0 +1,24 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT COUNT(*) FROM package_user_permissions p JOIN users u ON u.id = p.user_id AND u.upstream_name = '' WHERE p.package_id = ? AND p.permission = 'write'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "COUNT(*)",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL | BINARY",
+          "max_size": 21
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5e240981919873bf63be6f542f290675bb563670f743e813f7682defa3cca1c2"
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT refresh_cursor FROM search_state WHERE id = 1 AND refresh_after <= NOW()",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "refresh_cursor",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL",
+          "max_size": 20
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e0e8d95d9efe1a76cee4011af4eb46a6c05dfb41c0cc987ae091576f0a658cfc"
+}

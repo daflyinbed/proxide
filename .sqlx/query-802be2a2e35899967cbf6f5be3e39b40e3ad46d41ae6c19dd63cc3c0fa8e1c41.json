@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE packages SET description = COALESCE(?, description), access = ?, revision = revision + 1 WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "802be2a2e35899967cbf6f5be3e39b40e3ad46d41ae6c19dd63cc3c0fa8e1c41"
+}

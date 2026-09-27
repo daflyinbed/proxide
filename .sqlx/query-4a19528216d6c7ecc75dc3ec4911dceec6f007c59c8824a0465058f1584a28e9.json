@@ -1,0 +1,24 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT CONVERT(digest USING utf8mb4) AS `digest!: String` FROM namespace_policy WHERE id = 1 FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "digest!: String",
+        "type_info": {
+          "type": "VarString",
+          "flags": "",
+          "max_size": 256
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "4a19528216d6c7ecc75dc3ec4911dceec6f007c59c8824a0465058f1584a28e9"
+}

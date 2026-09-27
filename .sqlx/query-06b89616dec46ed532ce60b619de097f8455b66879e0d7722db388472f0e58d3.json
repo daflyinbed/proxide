@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO package_user_permissions (package_id, user_id, permission) VALUES (?, ?, 'write') ON DUPLICATE KEY UPDATE permission = 'write'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "06b89616dec46ed532ce60b619de097f8455b66879e0d7722db388472f0e58d3"
+}

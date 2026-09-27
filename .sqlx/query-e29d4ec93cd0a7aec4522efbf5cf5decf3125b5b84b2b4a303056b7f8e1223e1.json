@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE packages SET full_dist_id = NULL WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "e29d4ec93cd0a7aec4522efbf5cf5decf3125b5b84b2b4a303056b7f8e1223e1"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT IGNORE INTO users (name) VALUES ('alice')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "4705a405deccf18b17afc578cf69d650170fe8cc6bb7a32892ad249a8556ebb5"
+}

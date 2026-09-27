@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "DELETE FROM search_requests",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "a019d1f9f1bf4d3b6f8ea139f5f71a9c1757cba9abbf9561b945aa78f09210f7"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO package_versions (package_id, version, publish_time, padding_version, is_pre_release, prerelease_rank) VALUES (?, ?, '2026-09-24 01:02:03', ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "4e1d928ad3c93b7596a78db830e6256cc60d1ae255a2ed785cbc4e60bc48586e"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO package_user_permissions (package_id, user_id, permission) VALUES (?, ?, 'write')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "9acdd704437343fb934fa5f45a3741bfa5cc44bb95d6237ffb9a3489ac2a8449"
+}

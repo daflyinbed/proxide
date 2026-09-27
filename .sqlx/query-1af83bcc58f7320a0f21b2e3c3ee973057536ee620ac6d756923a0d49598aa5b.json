@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE packages SET access = 'restricted' WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "1af83bcc58f7320a0f21b2e3c3ee973057536ee620ac6d756923a0d49598aa5b"
+}

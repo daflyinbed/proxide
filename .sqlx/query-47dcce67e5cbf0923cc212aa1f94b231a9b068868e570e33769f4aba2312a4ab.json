@@ -1,0 +1,24 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT COUNT(*) FROM packages p\n            LEFT JOIN namespaces n ON n.id = p.namespace_id\n            WHERE p.access = 'public' AND (\n              (p.source IS NULL AND n.disabled = FALSE AND BINARY n.name = BINARY p.scope)\n              OR (p.source IS NOT NULL AND p.namespace_id IS NULL AND NOT EXISTS (\n                SELECT 1 FROM JSON_TABLE(?, '$[*]' COLUMNS(scope VARCHAR(256) PATH '$')) scopes\n                WHERE BINARY scopes.scope = BINARY p.scope\n              ))\n            )",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "COUNT(*)",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL | BINARY",
+          "max_size": 21
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "47dcce67e5cbf0923cc212aa1f94b231a9b068868e570e33769f4aba2312a4ab"
+}

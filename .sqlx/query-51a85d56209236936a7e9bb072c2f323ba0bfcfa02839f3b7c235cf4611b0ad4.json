@@ -1,0 +1,44 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT p.id, v.version AS `version: String`, DATE_FORMAT(v.publish_time, '%Y-%m-%dT%H:%i:%s.%fZ') AS `publish_time: String`\n            FROM packages p JOIN JSON_TABLE(?, '$[*]' COLUMNS(id BIGINT PATH '$')) ids ON ids.id = p.id\n            LEFT JOIN package_tags t ON t.package_id = p.id AND t.tag = 'latest'\n            LEFT JOIN package_versions v ON v.id = IF(t.id IS NOT NULL,\n                (SELECT lv.id FROM package_versions lv WHERE lv.package_id = p.id AND BINARY lv.version = BINARY t.version LIMIT 1),\n                (SELECT fv.id FROM package_versions fv WHERE fv.package_id = p.id AND fv.padding_version IS NOT NULL\n                 ORDER BY fv.padding_version DESC, fv.is_pre_release ASC, fv.prerelease_rank DESC, BINARY fv.version DESC LIMIT 1))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL | PRIMARY_KEY | AUTO_INCREMENT",
+          "max_size": 20
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "version: String",
+        "type_info": {
+          "type": "VarString",
+          "flags": "NO_DEFAULT_VALUE",
+          "max_size": 1024
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "publish_time: String",
+        "type_info": {
+          "type": "VarString",
+          "flags": "",
+          "max_size": 128
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "51a85d56209236936a7e9bb072c2f323ba0bfcfa02839f3b7c235cf4611b0ad4"
+}

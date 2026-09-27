@@ -1,0 +1,34 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT DISTINCT u.name, u.email FROM users u JOIN package_acl a ON a.user_id = u.id WHERE a.package_id = ? AND a.can_write = 1 UNION SELECT u.name, u.email FROM users u JOIN maintainers m ON m.user_id = u.id JOIN packages p ON p.id = m.package_id WHERE p.id = ? AND p.source IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": {
+          "type": "VarString",
+          "flags": "NOT_NULL",
+          "max_size": 1024
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "email",
+        "type_info": {
+          "type": "VarString",
+          "flags": "",
+          "max_size": 1024
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "6f32b50bd7a0041f10f1c67a625bf1f1c152ccd37181ae9650ae6da96c19b880"
+}

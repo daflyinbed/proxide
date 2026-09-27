@@ -201,6 +201,11 @@ fn default_upstream_name() -> String {
 pub fn load_config(path: &str) -> Result<Config> {
     let content = std::fs::read_to_string(path)?;
     let config: Config = toml::from_str(&content)?;
+    config.auth.namespace_policy()?;
+    anyhow::ensure!(
+        !config.worker.upstream_name.trim().is_empty(),
+        "worker.upstreamName must not be empty"
+    );
     Ok(config)
 }
 
@@ -218,24 +223,47 @@ pub struct AuthConfig {
 }
 
 impl AuthConfig {
+    pub fn namespace_policy(&self) -> Result<crate::namespace::NamespacePolicy> {
+        anyhow::ensure!(
+            !self.allow_publish_non_scope_package,
+            "allowPublishNonScopePackage is no longer supported; unscoped packages belong to upstream"
+        );
+        crate::namespace::NamespacePolicy::new(&self.allow_scopes)
+    }
+
     pub fn is_cas_enabled(&self) -> bool {
         !self.cas_url.is_empty()
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SearchConfig {
-    #[serde(default)]
     pub meili_url: String,
-    #[serde(default)]
     pub meili_key: String,
-    #[serde(default = "default_index_name")]
     pub index_name: String,
+    pub max_inflight: u32,
+    pub search_window: usize,
+    pub request_timeout_secs: u64,
+    pub poll_interval_secs: u64,
+    pub rebuild_timeout_secs: u64,
+    pub refresh_interval_secs: u64,
 }
 
-fn default_index_name() -> String {
-    "packages".to_string()
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            meili_url: String::new(),
+            meili_key: String::new(),
+            index_name: "packages".into(),
+            max_inflight: 32,
+            search_window: 1000,
+            request_timeout_secs: 30,
+            poll_interval_secs: 2,
+            rebuild_timeout_secs: 600,
+            refresh_interval_secs: 3600,
+        }
+    }
 }
 
 impl SearchConfig {

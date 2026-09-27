@@ -1,3 +1,4 @@
+use crate::authorization::{Administrator, PermissionMutation};
 use crate::config::Config;
 use crate::state::AppState;
 use anyhow::{Context, Result, bail};
@@ -7,6 +8,9 @@ const DEVELOPERS_TEAM: &str = "developers";
 
 #[derive(Debug, Subcommand)]
 pub enum OrgAction {
+    BindUser {
+        user: String,
+    },
     /// Create a new organization with the given scope name and bootstrap an owner.
     Create {
         /// Organization name (also the scope, with or without leading @).
@@ -51,6 +55,16 @@ pub async fn run_org(config: Config, action: OrgAction) -> Result<()> {
     let state = AppState::new(config).await?;
     state.repo.migrate().await?;
     match action {
+        OrgAction::BindUser { user } => {
+            let row = state
+                .repo
+                .get_user_by_name(&user)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("local user not found"))?;
+            state.repo.bind_user_namespace(&user, row.id).await?;
+            println!("bound personal namespace @{user}");
+            Ok(())
+        }
         OrgAction::Create { name, owner } => create_org(&state, &name, &owner).await,
         OrgAction::AddMember { org, user, role } => {
             add_member(&state, &org, &user, role.as_deref()).await
@@ -112,13 +126,18 @@ async fn add_member(
         .await?
         .ok_or_else(|| anyhow::anyhow!("user \"{user_name}\" does not exist"))?;
 
-    let applied = state
+    state
         .repo
-        .set_org_member_role_and_join_developers(org.id, user.id, role, DEVELOPERS_TEAM)
+        .apply_permission_mutation(
+            &Administrator::Operator,
+            PermissionMutation::SetMember {
+                org_id: org.id,
+                user_id: user.id,
+                role: Some(role.into()),
+            },
+        )
         .await?;
-    if !applied {
-        bail!("cannot demote the last owner of organization \"{org_name}\"");
-    }
+
     println!(
         "set \"{}\" as {role} of organization \"{}\"",
         user_name, org_name
@@ -154,13 +173,18 @@ async fn rm_member(state: &AppState, raw_org: &str, user_name: &str) -> Result<(
         }
     }
 
-    let removed = state
+    state
         .repo
-        .remove_org_member_cascade(org.id, user.id)
+        .apply_permission_mutation(
+            &Administrator::Operator,
+            PermissionMutation::SetMember {
+                org_id: org.id,
+                user_id: user.id,
+                role: None,
+            },
+        )
         .await?;
-    if !removed {
-        bail!("cannot remove the last owner of organization \"{org_name}\"");
-    }
+
     println!(
         "removed \"{}\" from organization \"{}\"",
         user_name, org_name

@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "DELETE FROM packages WHERE id = ? AND source = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "310712ba19dabdbdfb4057e4bc4e0e02449c4fc65c7cf172dec36e1c63eb536e"
+}

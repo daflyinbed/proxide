@@ -1,0 +1,24 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT namespace_id FROM packages WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "namespace_id",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "MULTIPLE_KEY",
+          "max_size": 20
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "be9c098282987894ec44da4c6d5101866fd6234ee94cad304afa4d3896536813"
+}

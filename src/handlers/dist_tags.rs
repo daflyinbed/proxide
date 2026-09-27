@@ -157,6 +157,7 @@ pub async fn set_dist_tag(
     .await?;
     commit_manifest_candidate(
         &state,
+        &auth,
         &pkg,
         ManifestCommitChanges {
             tags,
@@ -246,6 +247,7 @@ pub async fn remove_dist_tag(
     .await?;
     commit_manifest_candidate(
         &state,
+        &auth,
         &pkg,
         ManifestCommitChanges {
             tags,

@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE search_batches SET task_uid = ? WHERE id = ? AND task_uid IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "6b5d71e7cb7d766cb86b35e7d3db0f10e8e06e5c0d0c94056a81c44227d6d045"
+}

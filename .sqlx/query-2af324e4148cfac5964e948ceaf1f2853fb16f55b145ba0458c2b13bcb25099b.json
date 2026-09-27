@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE package_tags SET version = 'missing' WHERE package_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "2af324e4148cfac5964e948ceaf1f2853fb16f55b145ba0458c2b13bcb25099b"
+}

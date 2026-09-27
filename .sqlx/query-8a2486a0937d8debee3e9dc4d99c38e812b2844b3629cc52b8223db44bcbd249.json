@@ -1,0 +1,24 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT since FROM change_stream_cursors WHERE id = 1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "since",
+        "type_info": {
+          "type": "VarString",
+          "flags": "NOT_NULL | NO_DEFAULT_VALUE",
+          "max_size": 1024
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8a2486a0937d8debee3e9dc4d99c38e812b2844b3629cc52b8223db44bcbd249"
+}

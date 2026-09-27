@@ -149,16 +149,7 @@ pub async fn dispatch_put(
                 publish::publish_package_inner(&state, &headers, &auth, &fullname, payload).await?;
             Ok(result.into_response())
         }
-        // NOTE: The `rev` segment from `PUT /{fullname}/-rev/{rev}` is intentionally
-        // ignored. npm's `_rev` is treated as a cosmetic protocol-compatibility value
-        // (we emit `pkg.id`), not a true optimistic-concurrency token. As a result two
-        // concurrent `npm owner` operations based on the same packument will both
-        // succeed with last-write-wins, instead of one returning 409. This matches the
-        // behavior of cnpmcore (the reference implementation), whose
-        // `UpdatePackageController` also drops `rev` and whose `Package` model has no
-        // revision column. We accept the lost-update risk for owner changes rather than
-        // diverging from the ecosystem; revisit if stronger guarantees are ever required.
-        PackageRoute::Rev { fullname, .. } => {
+        PackageRoute::Rev { fullname, rev } => {
             if publish::get_npm_command(&headers).as_deref() == Some("unpublish") {
                 return Ok(Json(PublishResponse {
                     ok: false,
@@ -176,9 +167,10 @@ pub async fn dispatch_put(
             let payload: MaintainerUpdatePayload = serde_json::from_slice(&body_bytes)
                 .map_err(|e| WebError::BadRequest(format!("invalid JSON: {e}")))?;
 
-            let result =
-                publish::update_maintainers_inner(&state, &headers, &auth, &fullname, payload)
-                    .await?;
+            let result = publish::update_maintainers_inner(
+                &state, &headers, &auth, &fullname, &rev, payload,
+            )
+            .await?;
             Ok(result.into_response())
         }
         _ => Err(WebError::NotFound(format!("PUT not supported for: {path}"))),

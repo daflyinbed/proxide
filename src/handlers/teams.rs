@@ -1,6 +1,7 @@
+use crate::authorization::PermissionMutation;
 use crate::error::{WebError, WebResult};
 use crate::handlers::orgs::{require_org_manager, require_org_member};
-use crate::middleware::auth::RequireAuth;
+use crate::middleware::auth::{RequireAnyAuth, RequireAuth};
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -117,7 +118,14 @@ pub async fn create_team(
 
     state
         .repo
-        .create_team(org.id, &body.name, body.description.as_deref())
+        .apply_permission_mutation(
+            &auth.administrator(),
+            PermissionMutation::CreateTeam {
+                org_id: org.id,
+                name: body.name.clone(),
+                description: body.description.clone(),
+            },
+        )
         .await
         .map_err(WebError::CustomApiError)?;
 
@@ -166,7 +174,12 @@ pub async fn destroy_team(
 
     state
         .repo
-        .delete_team(team_row.id)
+        .apply_permission_mutation(
+            &auth.administrator(),
+            PermissionMutation::DeleteTeam {
+                team_id: team_row.id,
+            },
+        )
         .await
         .map_err(WebError::CustomApiError)?;
 
@@ -204,12 +217,6 @@ pub async fn add_user(
 ) -> WebResult<(StatusCode, Json<serde_json::Value>)> {
     let org = require_org_manager(&state, &auth, &scope).await?;
 
-    if team == DEVELOPERS_TEAM {
-        return Err(WebError::BadRequest(format!(
-            "the \"{DEVELOPERS_TEAM}\" team membership is managed automatically and cannot be added per-user"
-        )));
-    }
-
     let team_row = resolve_team_by_org(&state, org.id, &scope, &team).await?;
 
     let user = state
@@ -234,7 +241,14 @@ pub async fn add_user(
 
     state
         .repo
-        .add_team_member(team_row.id, user.id)
+        .apply_permission_mutation(
+            &auth.administrator(),
+            PermissionMutation::TeamMember {
+                team_id: team_row.id,
+                user_id: user.id,
+                add: true,
+            },
+        )
         .await
         .map_err(WebError::CustomApiError)?;
 
@@ -272,12 +286,6 @@ pub async fn rm_user(
 ) -> WebResult<StatusCode> {
     let org = require_org_manager(&state, &auth, &scope).await?;
 
-    if team == DEVELOPERS_TEAM {
-        return Err(WebError::BadRequest(format!(
-            "the \"{DEVELOPERS_TEAM}\" team membership is managed automatically and cannot be removed per-user"
-        )));
-    }
-
     let team_row = resolve_team_by_org(&state, org.id, &scope, &team).await?;
 
     let user = state
@@ -289,7 +297,14 @@ pub async fn rm_user(
 
     state
         .repo
-        .remove_team_member(team_row.id, user.id)
+        .apply_permission_mutation(
+            &auth.administrator(),
+            PermissionMutation::TeamMember {
+                team_id: team_row.id,
+                user_id: user.id,
+                add: false,
+            },
+        )
         .await
         .map_err(WebError::CustomApiError)?;
 
@@ -319,7 +334,7 @@ pub async fn rm_user(
 )]
 pub async fn list_teams(
     State(state): State<AppState>,
-    RequireAuth(auth): RequireAuth,
+    RequireAnyAuth(auth): RequireAnyAuth,
     Path(scope): Path<String>,
     Query(query): Query<FormatQuery>,
 ) -> WebResult<Json<serde_json::Value>> {
@@ -363,7 +378,7 @@ pub async fn list_teams(
 )]
 pub async fn list_users(
     State(state): State<AppState>,
-    RequireAuth(auth): RequireAuth,
+    RequireAnyAuth(auth): RequireAnyAuth,
     Path((scope, team)): Path<(String, String)>,
     Query(query): Query<FormatQuery>,
 ) -> WebResult<Json<serde_json::Value>> {

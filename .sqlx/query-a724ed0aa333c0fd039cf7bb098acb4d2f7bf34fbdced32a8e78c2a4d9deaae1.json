@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE package_tags SET version = '2.0.0' WHERE package_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "a724ed0aa333c0fd039cf7bb098acb4d2f7bf34fbdced32a8e78c2a4d9deaae1"
+}

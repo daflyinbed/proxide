@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO audit_events (actor_user_id, actor_kind, action, target, summary, request_id) VALUES (?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "67117a1c51eef8d6a873996795076b14ebe6b375e9d05691a0271a99bcdfbe57"
+}

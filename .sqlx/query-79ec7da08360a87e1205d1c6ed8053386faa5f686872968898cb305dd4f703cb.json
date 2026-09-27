@@ -1,0 +1,34 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT COUNT(*) AS remaining, CAST(COALESCE(SUM(attempts > 0), 0) AS SIGNED) AS `failed!: i64` FROM search_jobs WHERE id <= ?",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "remaining",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL | BINARY",
+          "max_size": 21
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "failed!: i64",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL | BINARY",
+          "max_size": 21
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "79ec7da08360a87e1205d1c6ed8053386faa5f686872968898cb305dd4f703cb"
+}

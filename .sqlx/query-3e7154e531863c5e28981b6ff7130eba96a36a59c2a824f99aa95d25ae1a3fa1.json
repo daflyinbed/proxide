@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE search_jobs SET available_at = NOW() WHERE id <= ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "3e7154e531863c5e28981b6ff7130eba96a36a59c2a824f99aa95d25ae1a3fa1"
+}

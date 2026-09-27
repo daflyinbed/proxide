@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE namespaces SET disabled = TRUE WHERE name = 'alice'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "45b39fe1c313541b68878d3974b44245767caf1de6ab486b775233cca0cec413"
+}

@@ -29,7 +29,13 @@ enum Commands {
         #[arg(long)]
         full_scan: bool,
     },
-    ReindexSearch,
+    ReindexSearch {
+        #[arg(
+            long,
+            help = "Confirm all old search processes and uncertain proxy/Meilisearch connections have been stopped and drained"
+        )]
+        recover_reset: bool,
+    },
     Bootstrap,
     TrainZstdDict {
         #[arg(long, default_value = "zstd-dictionary.bin")]
@@ -65,7 +71,7 @@ async fn main() -> Result<()> {
         Commands::Server => run_server(cfg).await,
         Commands::Worker => run_worker(cfg).await,
         Commands::CleanupStorage { full_scan } => run_cleanup_storage(cfg, full_scan).await,
-        Commands::ReindexSearch => run_reindex_search(cfg).await,
+        Commands::ReindexSearch { recover_reset } => run_reindex_search(cfg, recover_reset).await,
         Commands::Bootstrap => run_bootstrap(cfg).await,
         Commands::TrainZstdDict {
             output,
@@ -107,6 +113,13 @@ async fn run_server(config: config::Config) -> Result<()> {
         proxide::unpacked::startup_scan(&state).await?;
     }
 
+    let search_handle = state.search.as_ref().map(|index| {
+        tokio::spawn(proxide::search::worker::run(
+            state.repo.clone(),
+            index.clone(),
+        ))
+    });
+
     let flush_state = state.clone();
     let flush_handle = tokio::spawn(async move {
         proxide::server::run_download_flush(flush_state).await;
@@ -135,6 +148,10 @@ async fn run_server(config: config::Config) -> Result<()> {
         }
     }
 
+    if let Some(handle) = search_handle {
+        handle.abort();
+        let _ = handle.await;
+    }
     flush_handle.abort();
     let _ = flush_handle.await;
     if let Some(handle) = eviction_handle {
@@ -223,14 +240,13 @@ async fn run_cleanup_storage(config: config::Config, full_scan: bool) -> Result<
     Ok(())
 }
 
-async fn run_reindex_search(config: config::Config) -> Result<()> {
+async fn run_reindex_search(config: config::Config, recover_reset: bool) -> Result<()> {
     let state = AppState::new(config).await?;
     state.repo.migrate().await?;
     let search = state.search.as_ref().ok_or_else(|| {
         anyhow::anyhow!("search is not enabled (configure [search] in proxide.toml)")
     })?;
-    search.ensure_index().await?;
-    proxide::search::reindex_all(&*state.repo, search).await
+    proxide::search::rebuild::reindex_all(&*state.repo, search, recover_reset).await
 }
 
 async fn run_bootstrap(config: config::Config) -> Result<()> {

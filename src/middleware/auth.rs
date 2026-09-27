@@ -49,14 +49,7 @@ pub async fn validate_auth_any(state: &AppState, headers: &HeaderMap) -> WebResu
         .map_err(WebError::CustomApiError)?
         .ok_or_else(|| WebError::Unauthorized("Invalid token".to_string()))?;
 
-    // TODO: enforce cidr_whitelist — resolve client IP (X-Forwarded-For / ConnectInfo)
-    // and match against token_row.cidr_whitelist. Mirrors cnpmcore which also stores
-    // the field without enforcing; enabling here would be an enhancement over both.
-    if let Some(expired) = token_row.expired_at
-        && expired < chrono::Utc::now().naive_utc()
-    {
-        return Err(WebError::Unauthorized("Token expired".to_string()));
-    }
+    crate::authorization::validate_token_restrictions(&token_row)?;
 
     let user = state
         .repo
@@ -65,6 +58,9 @@ pub async fn validate_auth_any(state: &AppState, headers: &HeaderMap) -> WebResu
         .map_err(WebError::CustomApiError)?
         .ok_or_else(|| WebError::Unauthorized("User not found".to_string()))?;
 
+    if !user.upstream_name.is_empty() {
+        return Err(WebError::Unauthorized("local user required".into()));
+    }
     if let Err(e) = state.repo.touch_token(token_row.id).await {
         tracing::warn!("failed to update token last_used_at: {e:#}");
     }
@@ -72,6 +68,11 @@ pub async fn validate_auth_any(state: &AppState, headers: &HeaderMap) -> WebResu
     Ok(AuthContext {
         user,
         token: token_row,
+        request_id: headers
+            .get("x-request-id")
+            .and_then(|id| id.to_str().ok())
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
     })
 }
 
@@ -79,34 +80,58 @@ pub async fn validate_auth_any(state: &AppState, headers: &HeaderMap) -> WebResu
 pub struct AuthContext {
     pub user: UserRow,
     pub token: TokenRow,
+    pub request_id: String,
 }
 
 pub fn is_admin(user: &UserRow, admins: &[String]) -> bool {
     admins.contains(&user.name)
 }
 
-pub fn check_scope_access(
-    scope: Option<&str>,
-    allow_scopes: &[String],
-    allow_publish_non_scope: bool,
-) -> WebResult<()> {
-    if allow_publish_non_scope {
-        return Ok(());
+impl AuthContext {
+    pub fn actor(&self) -> crate::authorization::Actor {
+        crate::authorization::Actor {
+            user_id: self.user.id,
+            token_id: self.token.id,
+            request_id: self.request_id.clone(),
+        }
     }
-    let Some(scope) = scope else {
-        return Err(WebError::Forbidden(format!(
-            "Package scope required, legal scopes: \"{}\"",
-            allow_scopes.join(", ")
-        )));
-    };
-    if !allow_scopes.iter().any(|s| s == scope) {
-        return Err(WebError::Forbidden(format!(
-            "Scope \"{}\" not match legal scopes: \"{}\"",
-            scope,
-            allow_scopes.join(", ")
-        )));
+
+    pub fn administrator(&self) -> crate::authorization::Administrator {
+        crate::authorization::Administrator::User(self.actor())
     }
-    Ok(())
+
+    pub fn allows_scope(&self, scope: Option<&str>) -> WebResult<bool> {
+        crate::authorization::token_allows_scope(&self.token, scope)
+            .map_err(WebError::CustomApiError)
+    }
+}
+
+pub async fn package_permissions(
+    state: &AppState,
+    auth: Option<&AuthContext>,
+    pkg: &PackageRow,
+) -> WebResult<crate::authorization::PackagePermissions> {
+    let mut permissions = state
+        .repo
+        .batch_package_permissions(auth.map_or(0, |auth| auth.user.id), &[pkg.id])
+        .await
+        .map_err(WebError::CustomApiError)?
+        .remove(&pkg.id)
+        .unwrap_or_default();
+    if let Some(auth) = auth {
+        if !auth.allows_scope(pkg.scope.as_deref())? {
+            // TODO: Before exposing scope-restricted token creation (current HTTP/login
+            // paths always use allowed_scopes = None), evaluate visibility, ACL and token
+            // scope in one database snapshot, including the user/org/team package lists.
+            // An old public pkg combined with a newer user ACL can otherwise admit an
+            // out-of-scope token after a concurrent restricted publish, letting a later
+            // version lookup serve the newly published private content.
+            permissions.read = pkg.is_public() && permissions.read;
+            permissions.write = false;
+            permissions.manage_access = false;
+        }
+    }
+    Ok(permissions)
 }
 
 pub async fn ensure_package_readable(
@@ -114,16 +139,15 @@ pub async fn ensure_package_readable(
     headers: &HeaderMap,
     pkg: &PackageRow,
 ) -> WebResult<()> {
-    if pkg.is_public() {
+    let auth = match validate_auth_any(state, headers).await {
+        Ok(auth) => Some(auth),
+        Err(WebError::Unauthorized(_)) => None,
+        Err(error) => return Err(error),
+    };
+    if package_permissions(state, auth.as_ref(), pkg).await?.read {
         return Ok(());
     }
-    match validate_auth_any(state, headers).await {
-        Ok(auth) => ensure_package_readable_with_auth(state, &auth, pkg).await,
-        Err(WebError::Unauthorized(_)) => {
-            Err(WebError::NotFound(format!("{} not found", pkg.name)))
-        }
-        Err(e) => Err(e),
-    }
+    Err(WebError::NotFound(format!("{} not found", pkg.name)))
 }
 
 pub async fn ensure_package_readable_with_auth(
@@ -131,37 +155,7 @@ pub async fn ensure_package_readable_with_auth(
     auth: &AuthContext,
     pkg: &PackageRow,
 ) -> WebResult<()> {
-    if pkg.is_public() {
-        return Ok(());
-    }
-    if is_admin(&auth.user, &state.config.auth.admins) {
-        return Ok(());
-    }
-    if state
-        .repo
-        .is_maintainer(pkg.id, auth.user.id)
-        .await
-        .map_err(WebError::CustomApiError)?
-    {
-        return Ok(());
-    }
-    if pkg.source.is_none()
-        && state
-            .repo
-            .user_has_team_access(pkg.id, auth.user.id, "read")
-            .await
-            .map_err(WebError::CustomApiError)?
-    {
-        return Ok(());
-    }
-    if pkg.source.is_none()
-        && let Some(scope) = &pkg.scope
-        && state
-            .repo
-            .user_is_org_manager_for_scope(scope, auth.user.id)
-            .await
-            .map_err(WebError::CustomApiError)?
-    {
+    if package_permissions(state, Some(auth), pkg).await?.read {
         return Ok(());
     }
     Err(WebError::NotFound(format!("{} not found", pkg.name)))
@@ -172,73 +166,33 @@ pub async fn ensure_package_write_access(
     auth: &AuthContext,
     pkg: &PackageRow,
 ) -> WebResult<()> {
-    if is_admin(&auth.user, &state.config.auth.admins) {
+    let permissions = package_permissions(state, Some(auth), pkg).await?;
+    if permissions.write && !auth.token.is_readonly {
         return Ok(());
     }
-    let scope = pkg.scope.as_deref();
-    let is_local_package = pkg.source.is_none();
-    let is_org_member = if is_local_package
-        && let Some(scope) = scope
-        && let Some(org) = state
-            .repo
-            .get_org_by_name(scope)
-            .await
-            .map_err(WebError::CustomApiError)?
-    {
-        let is_member = state
-            .repo
-            .get_org_member(org.id, auth.user.id)
-            .await
-            .map_err(WebError::CustomApiError)?
-            .is_some();
-        if !is_member {
-            return Err(WebError::Forbidden(format!(
-                "\"{}\" is not a member of organization \"{scope}\"",
-                auth.user.name
-            )));
-        }
-        true
-    } else {
-        false
-    };
-    if !is_org_member {
-        check_scope_access(
-            scope,
-            &state.config.auth.allow_scopes,
-            state.config.auth.allow_publish_non_scope_package,
-        )?;
+    if !permissions.read {
+        return Err(WebError::NotFound(format!("{} not found", pkg.name)));
     }
-    if state
-        .repo
-        .is_maintainer(pkg.id, auth.user.id)
-        .await
-        .map_err(WebError::CustomApiError)?
-    {
+    Err(WebError::Forbidden(
+        "package write permission required".into(),
+    ))
+}
+
+pub async fn ensure_package_access_manager(
+    state: &AppState,
+    auth: &AuthContext,
+    pkg: &PackageRow,
+) -> WebResult<()> {
+    let permissions = package_permissions(state, Some(auth), pkg).await?;
+    if permissions.manage_access && !auth.token.is_readonly {
         return Ok(());
     }
-    if is_local_package
-        && let Some(scope) = scope
-        && state
-            .repo
-            .user_is_org_manager_for_scope(scope, auth.user.id)
-            .await
-            .map_err(WebError::CustomApiError)?
-    {
-        return Ok(());
+    if !permissions.read && !permissions.manage_access {
+        return Err(WebError::NotFound(format!("{} not found", pkg.name)));
     }
-    if is_local_package
-        && state
-            .repo
-            .user_has_team_access(pkg.id, auth.user.id, "write")
-            .await
-            .map_err(WebError::CustomApiError)?
-    {
-        return Ok(());
-    }
-    Err(WebError::Forbidden(format!(
-        "\"{}\" not authorized to modify {}, please contact maintainers",
-        auth.user.name, pkg.name
-    )))
+    Err(WebError::Forbidden(
+        "package access management permission required".into(),
+    ))
 }
 
 pub fn generate_salt() -> String {

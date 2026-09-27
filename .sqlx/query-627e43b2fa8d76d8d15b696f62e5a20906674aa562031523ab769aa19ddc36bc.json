@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE search_jobs SET attempts = attempts + 1, available_at = TIMESTAMPADD(SECOND, LEAST(3600, POW(2, LEAST(attempts, 11))), NOW(6)), last_error = ?, batch_id = NULL WHERE batch_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "627e43b2fa8d76d8d15b696f62e5a20906674aa562031523ab769aa19ddc36bc"
+}

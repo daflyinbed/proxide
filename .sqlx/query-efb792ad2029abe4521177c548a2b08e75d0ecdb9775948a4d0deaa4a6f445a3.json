@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO team_members (team_id, user_id) SELECT id, ? FROM teams WHERE org_id = ? AND name = 'developers'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "efb792ad2029abe4521177c548a2b08e75d0ecdb9775948a4d0deaa4a6f445a3"
+}

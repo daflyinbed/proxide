@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO package_versions (package_id, version, publish_time) VALUES (?, '2.0.0', '2026-09-24')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "d26864d634bf0b023035f2e73399ad81159d988385ab7c64e17938a928d9071c"
+}

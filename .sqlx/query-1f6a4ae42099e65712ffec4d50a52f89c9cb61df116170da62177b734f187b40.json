@@ -1,0 +1,34 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT u.name, a.can_write AS `can_write!` FROM package_acl a JOIN users u ON u.id = a.user_id WHERE a.package_id = ? ORDER BY u.name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": {
+          "type": "VarString",
+          "flags": "NOT_NULL | MULTIPLE_KEY | NO_DEFAULT_VALUE",
+          "max_size": 1024
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "can_write!",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "",
+          "max_size": 2
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "1f6a4ae42099e65712ffec4d50a52f89c9cb61df116170da62177b734f187b40"
+}

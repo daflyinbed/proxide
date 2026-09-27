@@ -1,16 +1,12 @@
 use crate::error::{WebError, WebResult};
-use crate::handlers::orgs::require_org_member;
 use crate::handlers::{ensure_local_package, load_tag_map, lock_package};
-use crate::middleware::auth::{AuthContext, is_admin};
+use crate::middleware::auth::AuthContext;
 use crate::npm::types::*;
 use crate::npm::{
     build_abbreviated_manifest, is_prerelease, pad_version, split_scope_name,
     verify_integrity_digests,
 };
-use crate::repository::{
-    LocalManifestCommitParams, MAINTAINER_SOURCE_MANUAL, PackageRow, PreparedDist,
-    PublishCommitParams,
-};
+use crate::repository::{LocalManifestCommitParams, PackageRow, PreparedDist, PublishCommitParams};
 use crate::state::{AppState, LockOwner};
 use axum::Json;
 use axum::http::HeaderMap;
@@ -136,7 +132,6 @@ async fn load_developers_team_default(
 }
 
 pub(crate) struct PreparedManifests {
-    pub full_manifest: Packument,
     pub abbrev_dist: PreparedDist,
     pub full_dist: PreparedDist,
 }
@@ -153,7 +148,7 @@ pub(crate) struct ManifestCandidateParams<'a> {
 
 pub(crate) struct ManifestCommitChanges {
     pub tags: HashMap<String, String>,
-    pub maintainers: Option<(Vec<i64>, String)>,
+    pub maintainers: Option<Vec<i64>>,
     pub delete_version_id: Option<i64>,
 }
 
@@ -301,7 +296,6 @@ pub(crate) async fn prepare_manifest_candidate(
         .await
         .map_err(WebError::CustomApiError)?;
     Ok(PreparedManifests {
-        full_manifest,
         abbrev_dist,
         full_dist,
     })
@@ -309,6 +303,7 @@ pub(crate) async fn prepare_manifest_candidate(
 
 pub(crate) async fn commit_manifest_candidate(
     state: &AppState,
+    auth: &AuthContext,
     package: &PackageRow,
     changes: ManifestCommitChanges,
     manifests: PreparedManifests,
@@ -319,13 +314,14 @@ pub(crate) async fn commit_manifest_candidate(
         delete_version_id,
     } = changes;
     let PreparedManifests {
-        full_manifest,
         abbrev_dist,
         full_dist,
     } = manifests;
     state
         .repo
         .commit_local_manifest(LocalManifestCommitParams {
+            actor: auth.actor(),
+            expected_revision: package.revision,
             package_id: package.id,
             expected_full_dist_id: package.full_dist_id,
             tags,
@@ -336,17 +332,6 @@ pub(crate) async fn commit_manifest_candidate(
         })
         .await
         .map_err(WebError::CustomApiError)?;
-
-    if let Some(index) = &state.search {
-        crate::search::upsert_search_document(
-            &*state.repo,
-            index,
-            package.id,
-            &package.access,
-            &full_manifest,
-        )
-        .await;
-    }
 
     Ok(())
 }
@@ -373,30 +358,13 @@ pub async fn publish_package_inner(
 
     let (scope, _name) = split_scope_name(&fullname);
 
-    let is_org_scope = if let Some(scope_name) = scope {
-        if state
-            .repo
-            .get_org_by_name(scope_name)
-            .await
-            .map_err(WebError::CustomApiError)?
-            .is_some()
-        {
-            require_org_member(state, auth, scope_name).await?;
-            true
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-
-    if !is_org_scope && !is_admin(&auth.user, &state.config.auth.admins) {
-        crate::middleware::auth::check_scope_access(
-            scope,
-            &state.config.auth.allow_scopes,
-            state.config.auth.allow_publish_non_scope_package,
-        )?;
-    }
+    state
+        .config
+        .auth
+        .namespace_policy()
+        .map_err(WebError::CustomApiError)?
+        .require_local_scope(scope.unwrap_or(""))
+        .map_err(WebError::CustomApiError)?;
 
     let versions: Vec<&PublishVersion> = payload.versions.values().collect();
     if versions.is_empty() {
@@ -494,6 +462,7 @@ pub async fn publish_package_inner(
 
     if let Some(ref pkg) = pkg {
         ensure_local_package(pkg.source.as_deref(), &fullname)?;
+        crate::middleware::auth::ensure_package_write_access(state, auth, pkg).await?;
         let existing = state
             .repo
             .get_version(pkg.id, &package_version.version)
@@ -505,8 +474,12 @@ pub async fn publish_package_inner(
                 package_version.version
             )));
         }
-
-        crate::middleware::auth::ensure_package_write_access(state, auth, pkg).await?;
+    } else {
+        state
+            .repo
+            .can_create_package(&auth.actor(), &fullname)
+            .await
+            .map_err(WebError::CustomApiError)?;
     }
 
     let description = payload
@@ -532,42 +505,11 @@ pub async fn publish_package_inner(
             "unscoped packages are always public; restricted access requires a scope".to_string(),
         ));
     }
-    let (desired_access, _package_access): (Option<&str>, &str) = if !pkg_exists && scope.is_some()
-    {
-        let access = if requested_access == Some("public") {
-            "public"
-        } else {
-            "restricted"
-        };
-        (
-            if access == "restricted" {
-                Some(access)
-            } else {
-                None
-            },
-            access,
-        )
-    } else if pkg_exists && scope.is_some() {
-        let current = pkg.as_ref().map(|p| p.access.as_str()).unwrap_or("public");
-        let access = match requested_access {
-            Some("public") => "public",
-            Some("restricted") | Some("private") => "restricted",
-            _ => current,
-        };
-        if access != current {
-            (Some(access), access)
-        } else {
-            (
-                if access == "restricted" {
-                    Some(access)
-                } else {
-                    None
-                },
-                access,
-            )
-        }
-    } else {
-        (None, "public")
+    let desired_access = match requested_access {
+        Some("public") => Some("public"),
+        Some("restricted" | "private") => Some("restricted"),
+        _ if !pkg_exists => Some("restricted"),
+        _ => None,
     };
 
     if let Some(package) = &pkg {
@@ -682,13 +624,14 @@ pub async fn publish_package_inner(
     )
     .await?;
     let expected_full_dist_id = pkg.as_ref().and_then(|package| package.full_dist_id);
-    let (package_id, committed_access) = state
+    let (package_id, _committed_access) = state
         .repo
         .commit_publish(PublishCommitParams {
+            actor: auth.actor(),
+            expected_revision: pkg.as_ref().map(|p| p.revision),
             name: fullname.clone(),
             scope: scope.map(str::to_string),
             description: description.map(str::to_string),
-            publisher_id: auth.user.id,
             access: desired_access.map(str::to_string),
             expected_full_dist_id,
             version: version_str.clone(),
@@ -703,7 +646,6 @@ pub async fn publish_package_inner(
             tags: dist_tags,
             abbrev_manifest: manifests.abbrev_dist,
             full_manifest: manifests.full_dist,
-            developers_team,
         })
         .await
         .map_err(|e| {
@@ -715,17 +657,6 @@ pub async fn publish_package_inner(
                 WebError::CustomApiError(e)
             }
         })?;
-
-    if let Some(idx) = &state.search {
-        crate::search::upsert_search_document(
-            &*state.repo,
-            idx,
-            package_id,
-            &committed_access,
-            &manifests.full_manifest,
-        )
-        .await;
-    }
 
     log::info!(
         action = "publish";
@@ -754,6 +685,7 @@ pub async fn update_maintainers_inner(
     headers: &HeaderMap,
     auth: &AuthContext,
     fullname: &str,
+    revision: &str,
     payload: MaintainerUpdatePayload,
 ) -> WebResult<Json<PublishResponse>> {
     let command = get_npm_command(headers);
@@ -790,6 +722,24 @@ pub async fn update_maintainers_inner(
     crate::middleware::auth::ensure_package_write_access(state, auth, &pkg).await?;
     ensure_local_package(pkg.source.as_deref(), &fullname)?;
 
+    if revision != format!("{}-{}", pkg.id, pkg.revision) {
+        return Err(WebError::Conflict(
+            "package ACL changed; fetch the packument and retry".into(),
+        ));
+    }
+    if let Some(scope) = &pkg.scope {
+        let namespace = state
+            .repo
+            .get_namespace(scope)
+            .await
+            .map_err(WebError::CustomApiError)?;
+        if namespace.is_some_and(|ns| ns.org_id.is_some()) {
+            return Err(WebError::Forbidden(
+                "organization packages use npm team/npm access".into(),
+            ));
+        }
+    }
+
     let mut user_ids = Vec::with_capacity(payload.maintainers.len());
     for m in &payload.maintainers {
         let user = state
@@ -818,10 +768,11 @@ pub async fn update_maintainers_inner(
     .await?;
     commit_manifest_candidate(
         state,
+        auth,
         &pkg,
         ManifestCommitChanges {
             tags: tag_map,
-            maintainers: Some((user_ids, MAINTAINER_SOURCE_MANUAL.to_string())),
+            maintainers: Some(user_ids),
             delete_version_id: None,
         },
         manifests,
@@ -880,10 +831,9 @@ pub async fn unpublish_package_inner(
         .map(|version| version.id)
         .collect::<Vec<_>>();
 
-    delete_package_completely(state, &pkg, &version_ids)
+    delete_package_completely(state, auth, &pkg, &version_ids)
         .await
         .map_err(WebError::CustomApiError)?;
-    remove_package_from_search(state, pkg.id).await;
 
     log::info!(
         action = "unpublish";
@@ -939,7 +889,7 @@ pub async fn unpublish_version_inner(
         .ok_or_else(|| WebError::NotFound(format!("{fullname}@{version_name} not found")))?;
 
     let version_str = version.version.clone();
-    remove_version_and_refresh(state, &fullname, &pkg, version).await?;
+    remove_version_and_refresh(state, auth, &fullname, &pkg, version).await?;
 
     log::info!(
         action = "unpublish_version";
@@ -961,6 +911,7 @@ pub async fn unpublish_version_inner(
 
 async fn remove_version_and_refresh(
     state: &AppState,
+    auth: &AuthContext,
     fullname: &str,
     pkg: &crate::repository::PackageRow,
     version: crate::repository::PackageVersionRow,
@@ -977,10 +928,9 @@ async fn remove_version_and_refresh(
     remaining.retain(|candidate| candidate.id != version.id);
 
     if remaining.is_empty() {
-        delete_package_completely(state, pkg, &version_ids)
+        delete_package_completely(state, auth, pkg, &version_ids)
             .await
             .map_err(WebError::CustomApiError)?;
-        remove_package_from_search(state, pkg.id).await;
         return Ok(());
     }
 
@@ -1026,6 +976,7 @@ async fn remove_version_and_refresh(
     .await?;
     commit_manifest_candidate(
         state,
+        auth,
         pkg,
         ManifestCommitChanges {
             tags: tag_map,
@@ -1052,12 +1003,13 @@ fn pick_latest_version(versions: &[crate::repository::PackageVersionRow]) -> Opt
 
 async fn delete_package_completely(
     state: &AppState,
+    auth: &AuthContext,
     pkg: &crate::repository::PackageRow,
     version_ids: &[i64],
 ) -> anyhow::Result<()> {
     state
         .repo
-        .delete_local_package(pkg.id, pkg.full_dist_id)
+        .delete_local_package(&auth.actor(), pkg.revision, pkg.id, pkg.full_dist_id)
         .await?;
     for version_id in version_ids {
         state.download_counters.remove(version_id);
@@ -1065,17 +1017,6 @@ async fn delete_package_completely(
     }
 
     Ok(())
-}
-
-async fn remove_package_from_search(state: &AppState, package_id: i64) {
-    if let Some(index) = &state.search
-        && let Err(error) = index.remove_package(package_id).await
-    {
-        log::warn!(
-            action = "search_index_remove";
-            "package_id={package_id} remove failed: {error:#}"
-        );
-    }
 }
 
 #[cfg(test)]

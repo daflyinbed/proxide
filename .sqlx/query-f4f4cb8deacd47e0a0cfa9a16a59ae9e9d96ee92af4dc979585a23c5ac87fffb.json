@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "DELETE FROM search_jobs WHERE batch_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "f4f4cb8deacd47e0a0cfa9a16a59ae9e9d96ee92af4dc979585a23c5ac87fffb"
+}

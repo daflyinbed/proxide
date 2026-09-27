@@ -1,10 +1,15 @@
+use crate::authorization::{
+    Actor, Administrator, NamespaceRow, PackagePermissions, PermissionMutation,
+};
+use crate::namespace::{NamespacePolicy, Origin};
+mod permissions;
 use crate::config::{DatabaseConfig, StorageConfig};
 use crate::npm::types::Maintainer;
 use crate::npm::validate_tarball_digests;
 use crate::repository::{
     AttachDistOutcome, ChangeStreamCursorRow, ClaimedSyncTask, DistRow, LocalManifestCommitParams,
-    MAINTAINER_SOURCE_MANUAL, OrgMemberRow, OrganizationRow, PackageDownloadRow, PackageRow,
-    PackageTagRow, PackageVersionRow, PreparedDist, ProcessLock, PublishCommitParams, Repository,
+    OrgMemberRow, OrganizationRow, PackageDownloadRow, PackageRow, PackageTagRow,
+    PackageVersionRow, PreparedDist, ProcessLock, PublishCommitParams, Repository,
     StorageObjectMeta, SyncPackageCommitParams, SyncPackageCommitResult, SyncTaskRow,
     TeamMemberRow, TeamRow, TokenRow, UpstreamPackageDownloadRow, UserRow,
 };
@@ -22,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 pub struct MysqlRepository {
     pool: Pool<MySql>,
     storage: Storage,
+    policy: NamespacePolicy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,13 +46,21 @@ fn checksum_transition(old: Option<&str>, incoming: Option<&str>) -> ChecksumTra
 }
 
 impl MysqlRepository {
-    pub async fn new(db_config: &DatabaseConfig, storage_config: &StorageConfig) -> Result<Self> {
+    pub async fn new(
+        db_config: &DatabaseConfig,
+        storage_config: &StorageConfig,
+        policy: NamespacePolicy,
+    ) -> Result<Self> {
         let pool = sqlx::mysql::MySqlPoolOptions::new()
             .max_connections(db_config.max_connections)
             .connect(&db_config.uri)
             .await?;
         let storage = Storage::new(storage_config)?;
-        Ok(Self { pool, storage })
+        Ok(Self {
+            pool,
+            storage,
+            policy,
+        })
     }
 
     pub async fn health_check(&self) -> bool {
@@ -130,6 +144,39 @@ impl MysqlRepository {
 
 #[async_trait]
 impl Repository for MysqlRepository {
+    fn search_store(&self) -> crate::search::store::SearchStore {
+        crate::search::store::SearchStore::new(self.pool.clone(), self.policy.clone())
+    }
+    async fn get_namespace(&self, scope: &str) -> Result<Option<NamespaceRow>> {
+        self.namespace(scope).await
+    }
+    async fn bind_user_namespace(&self, scope: &str, user_id: i64) -> Result<i64> {
+        self.bind_personal_namespace(scope, user_id).await
+    }
+    async fn can_create_package(&self, actor: &Actor, fullname: &str) -> Result<()> {
+        self.create_permission(actor, fullname).await
+    }
+    async fn batch_package_permissions(
+        &self,
+        user_id: i64,
+        package_ids: &[i64],
+    ) -> Result<HashMap<i64, PackagePermissions>> {
+        self.permissions_batch(user_id, package_ids).await
+    }
+    async fn apply_permission_mutation(
+        &self,
+        actor: &Administrator,
+        mutation: PermissionMutation,
+    ) -> Result<Option<i64>> {
+        self.mutate_permissions(actor, mutation).await
+    }
+    async fn list_collaborator_permissions(
+        &self,
+        package_id: i64,
+    ) -> Result<Vec<(String, String)>> {
+        self.collaborator_permissions(package_id).await
+    }
+
     async fn storage_get_result(&self, key: &str) -> Result<object_store::GetResult> {
         self.storage.get_result(key).await
     }
@@ -153,6 +200,7 @@ impl Repository for MysqlRepository {
 
     async fn migrate(&self) -> Result<()> {
         sqlx::migrate!("./migrations").run(&self.pool).await?;
+        self.initialize_policy().await?;
         Ok(())
     }
 
@@ -214,20 +262,30 @@ impl Repository for MysqlRepository {
     // ── packages ──
 
     async fn get_package_by_name(&self, name: &str) -> Result<Option<PackageRow>> {
+        let origin = self.policy.classify(name)?;
+        self.verify_policy().await?;
         let row = sqlx::query_as!(
             PackageRow,
-            r#"SELECT id, name, scope, description, source, access, abbreviated_dist_id, full_dist_id FROM packages WHERE name = ?"#,
+            r#"SELECT id, name, scope, description, source, access, namespace_id, revision, abbreviated_dist_id, full_dist_id FROM packages WHERE name = ?"#,
             name
         )
         .fetch_optional(&self.pool)
         .await?;
+        if let Some(pkg) = &row {
+            if (origin == Origin::Local) != pkg.source.is_none() || pkg.name != name {
+                return Err(crate::error::WebError::Conflict(
+                    "package source or name conflicts with namespace policy".into(),
+                )
+                .into());
+            }
+        }
         Ok(row)
     }
 
     async fn list_packages(&self, offset: i64, limit: i64) -> Result<Vec<PackageRow>> {
         let rows = sqlx::query_as!(
             PackageRow,
-            r#"SELECT id, name, scope, description, source, access, abbreviated_dist_id, full_dist_id
+            r#"SELECT id, name, scope, description, source, access, namespace_id, revision, abbreviated_dist_id, full_dist_id
                FROM packages ORDER BY id LIMIT ? OFFSET ?"#,
             limit,
             offset
@@ -237,15 +295,23 @@ impl Repository for MysqlRepository {
         Ok(rows)
     }
 
-    async fn set_package_access(&self, package_id: i64, access: &str) -> Result<()> {
-        sqlx::query!(
-            r#"UPDATE packages SET access = ? WHERE id = ?"#,
-            access,
-            package_id
+    async fn count_public_packages(&self) -> Result<i64> {
+        self.verify_policy().await?;
+        let scopes = self.policy.json();
+        Ok(sqlx::query_scalar!(
+            r#"SELECT COUNT(*) FROM packages p
+            LEFT JOIN namespaces n ON n.id = p.namespace_id
+            WHERE p.access = 'public' AND (
+              (p.source IS NULL AND n.disabled = FALSE AND BINARY n.name = BINARY p.scope)
+              OR (p.source IS NOT NULL AND p.namespace_id IS NULL AND NOT EXISTS (
+                SELECT 1 FROM JSON_TABLE(?, '$[*]' COLUMNS(scope VARCHAR(256) PATH '$')) scopes
+                WHERE BINARY scopes.scope = BINARY p.scope
+              ))
+            )"#,
+            scopes
         )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     async fn count_packages(&self) -> Result<i64> {
@@ -447,6 +513,92 @@ impl Repository for MysqlRepository {
 
     // ── change_stream_cursors ──
 
+    async fn enqueue_changes(
+        &self,
+        expected_since: Option<&str>,
+        next_since: &str,
+        changes: &[(String, bool)],
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        self.lock_policy(&mut tx).await?;
+        let current =
+            sqlx::query!("SELECT since FROM change_stream_cursors WHERE id = 1 FOR UPDATE")
+                .fetch_optional(&mut *tx)
+                .await?;
+        anyhow::ensure!(
+            current.as_ref().map(|c| c.since.as_str()) == expected_since,
+            "changes cursor moved concurrently"
+        );
+        for (name, deleted) in changes {
+            if self.policy.classify(name)? != Origin::Upstream {
+                continue;
+            }
+            let source = if *deleted { "poller-delete" } else { "poller" };
+            sqlx::query!(
+                "INSERT INTO sync_tasks (name, source) VALUES (?, ?)",
+                name,
+                source
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query!("INSERT INTO change_stream_cursors (id, since) VALUES (1, ?) ON DUPLICATE KEY UPDATE since = VALUES(since)", next_since).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn commit_upstream_delete(
+        &self,
+        claim: &mut ClaimedSyncTask,
+        source: &str,
+        expected: Option<&PackageRow>,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            claim.task.source == "poller-delete",
+            "upstream delete requires a trusted deletion event"
+        );
+        anyhow::ensure!(
+            self.policy.classify(&claim.task.name)? == Origin::Upstream,
+            "local package cannot be deleted by upstream"
+        );
+        let mut tx = claim.lock.connection().await?.begin().await?;
+        self.lock_policy(&mut tx).await?;
+        let current = sqlx::query!(
+            "SELECT id, source, full_dist_id FROM packages WHERE name = ? FOR UPDATE",
+            claim.task.name
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let newer = sqlx::query!(
+            "SELECT id FROM sync_tasks WHERE name = ? AND id > ? LIMIT 1",
+            claim.task.name,
+            claim.task.id
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let (Some(current), Some(expected)) = (current, expected) {
+            anyhow::ensure!(
+                current.source.as_deref() == Some(source),
+                "upstream source conflict"
+            );
+            if newer.is_none()
+                && current.id == expected.id
+                && current.full_dist_id == expected.full_dist_id
+            {
+                sqlx::query!(
+                    "DELETE FROM packages WHERE id = ? AND source = ?",
+                    current.id,
+                    source
+                )
+                .execute(&mut *tx)
+                .await?;
+                crate::search::store::enqueue(&mut tx, current.id).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn get_cursor(&self) -> Result<Option<ChangeStreamCursorRow>> {
         let row = sqlx::query_as!(
             ChangeStreamCursorRow,
@@ -470,74 +622,63 @@ impl Repository for MysqlRepository {
     // ── sync ──
 
     async fn commit_publish(&self, params: PublishCommitParams) -> Result<(i64, String)> {
+        let scope = params.scope.as_deref().ok_or_else(|| {
+            crate::error::WebError::Forbidden("unscoped packages belong to upstream".into())
+        })?;
+        let ns = self.namespace(scope).await?.ok_or_else(|| {
+            crate::error::WebError::Forbidden("scope has not been initialized".into())
+        })?;
         let mut tx = self.pool.begin().await?;
-        let initial_access = params.access.as_deref().unwrap_or("public");
-        let insert = sqlx::query!(
-            r#"INSERT INTO packages (name, scope, description, source, access)
-               VALUES (?, ?, ?, NULL, ?)
-               ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)"#,
-            params.name,
-            params.scope,
-            params.description,
-            initial_access
-        )
-        .execute(&mut *tx)
-        .await?;
-        let created = insert.rows_affected() == 1;
-        let package = sqlx::query!(
-            r#"SELECT id, source, access, full_dist_id FROM packages WHERE name = ? FOR UPDATE"#,
-            params.name
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-        if let Some(source) = package.source {
-            anyhow::bail!(
-                "package {} was synced from upstream ({source}), local publish is not allowed",
-                params.name
-            );
-        }
-        if package.full_dist_id != params.expected_full_dist_id {
-            anyhow::bail!("package {} changed while publish was prepared", params.name);
-        }
-        let package_id = package.id as i64;
-        if !created {
-            sqlx::query!(
-                r#"UPDATE packages
-                   SET description = COALESCE(?, description), access = COALESCE(?, access)
-                   WHERE id = ?"#,
-                params.description,
-                params.access,
-                package_id
+        self.lock_policy(&mut tx).await?;
+        let ns = self.lock_namespace(&mut tx, ns.id).await?;
+        if self.policy.classify(&params.name)? != Origin::Local
+            || crate::namespace::package_scope(&params.name)? != Some(scope)
+        {
+            return Err(crate::error::WebError::Forbidden(
+                "package does not belong to this local namespace".into(),
             )
-            .execute(&mut *tx)
-            .await?;
+            .into());
         }
-        sqlx::query!(
-            r#"INSERT IGNORE INTO maintainers (package_id, user_id, source) VALUES (?, ?, ?)"#,
-            package_id,
-            params.publisher_id,
-            MAINTAINER_SOURCE_MANUAL
-        )
-        .execute(&mut *tx)
-        .await?;
-        if created && let Some((team_id, user_ids)) = &params.developers_team {
-            sync_maintainers_tx(
-                &mut tx,
-                package_id,
-                user_ids,
-                crate::repository::MAINTAINER_SOURCE_TEAM,
-            )
-            .await?;
-            sqlx::query!(
-                r#"INSERT INTO package_team_permissions (package_id, team_id, permission)
-                   VALUES (?, ?, 'write')
-                   ON DUPLICATE KEY UPDATE permission = VALUES(permission)"#,
-                package_id,
-                team_id
-            )
-            .execute(&mut *tx)
-            .await?;
-        }
+        let existing = sqlx::query_as!(PackageRow, "SELECT id, name, scope, description, source, access, namespace_id, revision, abbreviated_dist_id, full_dist_id FROM packages WHERE name = ? FOR UPDATE", params.name)
+            .fetch_optional(&mut *tx).await?;
+        let initial_access = params.access.as_deref().unwrap_or("restricted");
+        let (package_id, access) = if let Some(package) = existing {
+            self.check_package_write(&mut tx, &params.actor, &ns, &package, false)
+                .await?;
+            if Some(package.revision) != params.expected_revision
+                || package.full_dist_id != params.expected_full_dist_id
+            {
+                return Err(crate::error::WebError::Conflict(
+                    "package changed while publish was prepared".into(),
+                )
+                .into());
+            }
+            let access = params.access.clone().unwrap_or(package.access);
+            sqlx::query!("UPDATE packages SET description = COALESCE(?, description), access = ?, revision = revision + 1 WHERE id = ?", params.description, access, package.id).execute(&mut *tx).await?;
+            (package.id, access)
+        } else {
+            if params.expected_revision.is_some() {
+                return Err(crate::error::WebError::Conflict(
+                    "package was deleted while publish was prepared".into(),
+                )
+                .into());
+            }
+            self.check_create(&mut tx, &params.actor, &ns).await?;
+            let id = sqlx::query!("INSERT INTO packages (name, scope, description, source, access, namespace_id) VALUES (?, ?, ?, NULL, ?, ?)", params.name, scope, params.description, initial_access, ns.id)
+                .execute(&mut *tx).await?.last_insert_id() as i64;
+            if let Some(org_id) = ns.org_id {
+                let team_id = sqlx::query_scalar!(
+                    "SELECT id FROM teams WHERE org_id = ? AND name = 'developers'",
+                    org_id
+                )
+                .fetch_one(&mut *tx)
+                .await?;
+                sqlx::query!("INSERT INTO package_team_permissions (package_id, team_id, permission) VALUES (?, ?, 'write')", id, team_id).execute(&mut *tx).await?;
+            } else {
+                sqlx::query!("INSERT INTO package_user_permissions (package_id, user_id, permission) VALUES (?, ?, 'write')", id, params.actor.user_id).execute(&mut *tx).await?;
+            }
+            (id, initial_access.to_string())
+        };
         sqlx::query!(
             r#"INSERT INTO package_versions
                (package_id, version, publish_time, is_pre_release, padding_version,
@@ -566,25 +707,30 @@ impl Repository for MysqlRepository {
         )
         .execute(&mut *tx)
         .await?;
-        let access = params.access.unwrap_or_else(|| package.access.to_string());
+        permissions::audit(
+            &mut tx,
+            &Administrator::User(params.actor.clone()),
+            "publish",
+            &params.name,
+            serde_json::json!({"version": params.version, "access": access}),
+        )
+        .await?;
+        crate::search::store::enqueue(&mut tx, package_id).await?;
         tx.commit().await?;
         Ok((package_id, access))
     }
 
     async fn commit_local_manifest(&self, params: LocalManifestCommitParams) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        let package = sqlx::query!(
-            r#"SELECT source, full_dist_id FROM packages WHERE id = ? FOR UPDATE"#,
-            params.package_id
-        )
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("package {} not found", params.package_id))?;
-        if package.source.is_some() {
-            anyhow::bail!("upstream package mutation is not allowed");
-        }
-        if package.full_dist_id != params.expected_full_dist_id {
-            anyhow::bail!("package changed while manifest mutation was prepared");
+        let (mut tx, ns, package) = self
+            .begin_package_write(&params.actor, params.package_id, false)
+            .await?;
+        if package.full_dist_id != params.expected_full_dist_id
+            || package.revision != params.expected_revision
+        {
+            return Err(crate::error::WebError::Conflict(
+                "package changed while manifest mutation was prepared".into(),
+            )
+            .into());
         }
         if let Some(version_id) = params.delete_version_id {
             let result = sqlx::query!(
@@ -599,8 +745,19 @@ impl Repository for MysqlRepository {
             }
             refresh_prerelease_ranks_tx(&mut tx, params.package_id).await?;
         }
-        if let Some((user_ids, source)) = &params.maintainers {
-            sync_maintainers_tx(&mut tx, params.package_id, user_ids, source).await?;
+        if let Some(user_ids) = &params.maintainers {
+            if ns.user_id.is_none() {
+                return Err(crate::error::WebError::Forbidden(
+                    "organization packages use npm team/npm access".into(),
+                )
+                .into());
+            }
+            sqlx::query!("DELETE FROM package_user_permissions WHERE package_id = ? AND permission = 'write'", params.package_id).execute(&mut *tx).await?;
+            for user_id in user_ids {
+                permissions::require_local_user(&mut tx, *user_id).await?;
+                sqlx::query!("INSERT INTO package_user_permissions (package_id, user_id, permission) VALUES (?, ?, 'write') ON DUPLICATE KEY UPDATE permission = 'write'", params.package_id, user_id).execute(&mut *tx).await?;
+            }
+            permissions::ensure_personal_writer(&mut tx, params.package_id).await?;
         }
         sync_tags_tx(&mut tx, params.package_id, &params.tags).await?;
         sqlx::query!(
@@ -611,6 +768,11 @@ impl Repository for MysqlRepository {
         )
         .execute(&mut *tx)
         .await?;
+        permissions::bump_revision(&mut tx, params.package_id).await?;
+        permissions::audit(&mut tx, &Administrator::User(params.actor.clone()), "mutate_package", &package.name, serde_json::json!({"delete_version_id": params.delete_version_id, "maintainers": params.maintainers})).await?;
+        if params.maintainers.is_none() {
+            crate::search::store::enqueue(&mut tx, params.package_id).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -621,7 +783,18 @@ impl Repository for MysqlRepository {
         params: SyncPackageCommitParams,
     ) -> Result<SyncPackageCommitResult> {
         anyhow::ensure!(params.name == claim.task.name, "sync task package mismatch");
+        anyhow::ensure!(
+            !params.source.trim().is_empty(),
+            "upstream source must not be empty"
+        );
+        if self.policy.classify(&params.name)? != Origin::Upstream {
+            return Err(crate::error::WebError::Forbidden(
+                "local namespaces cannot be synchronized".into(),
+            )
+            .into());
+        }
         let mut tx = claim.lock.connection().await?.begin().await?;
+        self.lock_policy(&mut tx).await?;
         sqlx::query!(
             r#"INSERT INTO packages (name, scope, description, source)
                VALUES (?, ?, ?, ?)
@@ -790,6 +963,7 @@ impl Repository for MysqlRepository {
         )
         .execute(&mut *tx)
         .await?;
+        crate::search::store::enqueue(&mut tx, package_id).await?;
         tx.commit().await?;
         Ok(SyncPackageCommitResult {
             package_id,
@@ -799,26 +973,30 @@ impl Repository for MysqlRepository {
 
     async fn delete_local_package(
         &self,
+        actor: &Actor,
+        expected_revision: i64,
         package_id: i64,
         expected_full_dist_id: Option<i64>,
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        let package = sqlx::query!(
-            r#"SELECT source, full_dist_id FROM packages WHERE id = ? FOR UPDATE"#,
-            package_id
-        )
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("package {package_id} not found"))?;
-        if package.source.is_some() {
-            anyhow::bail!("upstream package mutation is not allowed");
+        let (mut tx, _, package) = self.begin_package_write(actor, package_id, false).await?;
+        if package.full_dist_id != expected_full_dist_id || package.revision != expected_revision {
+            return Err(crate::error::WebError::Conflict(
+                "package changed while delete was prepared".into(),
+            )
+            .into());
         }
-        if package.full_dist_id != expected_full_dist_id {
-            anyhow::bail!("package changed while delete was prepared");
-        }
-        sqlx::query!(r#"DELETE FROM packages WHERE id = ?"#, package_id)
+        sqlx::query!("DELETE FROM packages WHERE id = ?", package_id)
             .execute(&mut *tx)
             .await?;
+        permissions::audit(
+            &mut tx,
+            &Administrator::User(actor.clone()),
+            "unpublish",
+            &package.name,
+            serde_json::json!({"package_id": package_id}),
+        )
+        .await?;
+        crate::search::store::enqueue(&mut tx, package_id).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -826,6 +1004,10 @@ impl Repository for MysqlRepository {
     // ── sync_tasks ──
 
     async fn enqueue_sync_task(&self, name: &str, source: &str) -> Result<Option<i64>> {
+        if self.policy.classify(name)? == Origin::Local {
+            return Ok(None);
+        }
+        self.verify_policy().await?;
         let result = sqlx::query!(
             r#"INSERT INTO sync_tasks (name, source, status)
                SELECT ?, ?, 'pending'
@@ -848,6 +1030,12 @@ impl Repository for MysqlRepository {
     }
 
     async fn bulk_enqueue_sync_tasks(&self, names: &[String], source: &str) -> Result<u64> {
+        self.verify_policy().await?;
+        let names = names
+            .iter()
+            .filter(|name| matches!(self.policy.classify(name), Ok(Origin::Upstream)))
+            .cloned()
+            .collect::<Vec<_>>();
         if names.is_empty() {
             return Ok(0);
         }
@@ -1130,6 +1318,30 @@ impl Repository for MysqlRepository {
         cidr_whitelist: Option<&str>,
         expired_at: Option<chrono::NaiveDateTime>,
     ) -> Result<i64> {
+        if let Some(raw) = cidr_whitelist {
+            let cidrs: Vec<String> = serde_json::from_str(raw)?;
+            if !cidrs.is_empty() {
+                return Err(crate::error::WebError::BadRequest(
+                    "CIDR-restricted tokens are not supported".into(),
+                )
+                .into());
+            }
+        }
+        if let Some(raw) = allowed_scopes {
+            let scopes: Vec<String> = serde_json::from_str(raw)?;
+            NamespacePolicy::new(&scopes)?;
+        }
+        let local_user = sqlx::query_scalar!(
+            "SELECT id FROM users WHERE id = ? AND upstream_name = ''",
+            user_id
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        if local_user.is_none() {
+            return Err(
+                crate::error::WebError::Forbidden("tokens require a local user".into()).into(),
+            );
+        }
         let result = sqlx::query!(
             r#"INSERT INTO tokens (token_key, name, user_id, is_readonly, allowed_scopes, cidr_whitelist, expired_at) VALUES (?, ?, ?, ?, ?, ?, ?)"#,
             token_key,
@@ -1154,36 +1366,10 @@ impl Repository for MysqlRepository {
 
     // ── maintainers ──
 
-    async fn save_maintainer(&self, package_id: i64, user_id: i64, source: &str) -> Result<()> {
-        sqlx::query!(
-            r#"INSERT IGNORE INTO maintainers (package_id, user_id, source) VALUES (?, ?, ?)"#,
-            package_id,
-            user_id,
-            source
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    async fn is_maintainer(&self, package_id: i64, user_id: i64) -> Result<bool> {
-        let row = sqlx::query!(
-            r#"SELECT COUNT(*) AS `count` FROM maintainers WHERE package_id = ? AND user_id = ?"#,
-            package_id,
-            user_id
-        )
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row.count > 0)
-    }
-
     async fn list_maintainers(&self, package_id: i64) -> Result<Vec<Maintainer>> {
         let rows = sqlx::query!(
-            r#"SELECT u.name, u.email FROM maintainers m JOIN users u ON u.id = m.user_id WHERE m.package_id = ?"#,
-            package_id
-        )
-        .fetch_all(&self.pool)
-        .await?;
+            "SELECT DISTINCT u.name, u.email FROM users u JOIN package_acl a ON a.user_id = u.id WHERE a.package_id = ? AND a.can_write = 1 UNION SELECT u.name, u.email FROM users u JOIN maintainers m ON m.user_id = u.id JOIN packages p ON p.id = m.package_id WHERE p.id = ? AND p.source IS NOT NULL", package_id, package_id
+        ).fetch_all(&self.pool).await?;
         Ok(rows
             .into_iter()
             .map(|r| Maintainer {
@@ -1194,52 +1380,12 @@ impl Repository for MysqlRepository {
     }
 
     async fn list_packages_by_user_id(&self, user_id: i64) -> Result<Vec<PackageRow>> {
-        let rows = sqlx::query_as!(
-            PackageRow,
-            r#"SELECT p.id, p.name, p.scope, p.description, p.source, p.access, p.abbreviated_dist_id, p.full_dist_id
-               FROM packages p JOIN maintainers m ON m.package_id = p.id
-               WHERE m.user_id = ? ORDER BY p.id"#,
-            user_id
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows)
-    }
-
-    async fn list_packages_by_user_id_readable(
-        &self,
-        target_user_id: i64,
-        viewer_user_id: i64,
-    ) -> Result<Vec<PackageRow>> {
-        let rows = sqlx::query_as!(
-            PackageRow,
-            r#"SELECT DISTINCT p.id, p.name, p.scope, p.description, p.source, p.access, p.abbreviated_dist_id, p.full_dist_id
-               FROM packages p JOIN maintainers m ON m.package_id = p.id
-               WHERE m.user_id = ?
-                 AND (p.access = 'public' OR EXISTS (
-                   SELECT 1 FROM maintainers m2 WHERE m2.package_id = p.id AND m2.user_id = ?
-                 ))
-               ORDER BY p.id"#,
-            target_user_id,
-            viewer_user_id
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows)
+        Ok(sqlx::query_as!(PackageRow,
+            "SELECT p.id, p.name, p.scope, p.description, p.source, p.access, p.namespace_id, p.revision, p.abbreviated_dist_id, p.full_dist_id FROM packages p JOIN package_acl a ON a.package_id = p.id WHERE a.user_id = ? ORDER BY p.id", user_id
+        ).fetch_all(&self.pool).await?)
     }
 
     // ── organizations ──
-
-    async fn create_org(&self, name: &str, description: Option<&str>) -> Result<i64> {
-        let result = sqlx::query!(
-            r#"INSERT INTO organizations (name, description) VALUES (?, ?)"#,
-            name,
-            description
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(result.last_insert_id() as i64)
-    }
 
     async fn create_org_with_owner(
         &self,
@@ -1247,7 +1393,23 @@ impl Repository for MysqlRepository {
         owner_user_id: i64,
         developers_team_name: &str,
     ) -> Result<i64> {
+        self.policy.require_local_scope(name)?;
         let mut tx = self.pool.begin().await?;
+        self.lock_policy(&mut tx).await?;
+        permissions::require_local_user(&mut tx, owner_user_id).await?;
+        let user = sqlx::query_scalar!(
+            "SELECT id FROM users WHERE name = ? AND upstream_name = ''",
+            name
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if user.is_some() {
+            return Err(crate::error::WebError::Conflict(
+                "scope is occupied by a local user".into(),
+            )
+            .into());
+        }
+
         let org_result = sqlx::query!(
             r#"INSERT INTO organizations (name, description) VALUES (?, ?)"#,
             name,
@@ -1256,6 +1418,13 @@ impl Repository for MysqlRepository {
         .execute(&mut *tx)
         .await?;
         let org_id = org_result.last_insert_id() as i64;
+        sqlx::query!(
+            "INSERT INTO namespaces (name, org_id) VALUES (?, ?)",
+            name,
+            org_id
+        )
+        .execute(&mut *tx)
+        .await?;
 
         let team_result = sqlx::query!(
             r#"INSERT INTO teams (org_id, name, description) VALUES (?, ?, ?)"#,
@@ -1285,6 +1454,14 @@ impl Repository for MysqlRepository {
         .execute(&mut *tx)
         .await?;
 
+        permissions::audit(
+            &mut tx,
+            &Administrator::Operator,
+            "create_org",
+            name,
+            serde_json::json!({"owner_user_id": owner_user_id}),
+        )
+        .await?;
         tx.commit().await?;
         Ok(org_id)
     }
@@ -1300,136 +1477,14 @@ impl Repository for MysqlRepository {
         Ok(row)
     }
 
-    async fn delete_org(&self, id: i64) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query!(
-            r#"DELETE m FROM maintainers m
-               JOIN packages p ON p.id = m.package_id
-               JOIN organizations o ON o.name = p.scope
-               WHERE o.id = ? AND m.source = 'team'"#,
-            id
+    async fn delete_org(&self, _id: i64) -> Result<()> {
+        Err(
+            crate::error::WebError::Forbidden("organization deletion is not supported".into())
+                .into(),
         )
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query!(r#"DELETE FROM organizations WHERE id = ?"#, id)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(())
     }
 
     // ── org_members ──
-
-    async fn remove_org_member_cascade(&self, org_id: i64, user_id: i64) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
-        let target = sqlx::query!(
-            r#"SELECT role FROM org_members WHERE org_id = ? AND user_id = ? FOR UPDATE"#,
-            org_id,
-            user_id
-        )
-        .fetch_optional(&mut *tx)
-        .await?;
-        if target.as_ref().is_some_and(|t| t.role == "owner") {
-            let row = sqlx::query!(
-                r#"SELECT COUNT(*) AS `count` FROM org_members
-                   WHERE org_id = ? AND role = 'owner' FOR UPDATE"#,
-                org_id
-            )
-            .fetch_one(&mut *tx)
-            .await?;
-            if row.count <= 1 {
-                return Ok(false);
-            }
-        }
-        sqlx::query!(
-            r#"DELETE tm FROM team_members tm
-               JOIN teams t ON t.id = tm.team_id
-               WHERE t.org_id = ? AND tm.user_id = ?"#,
-            org_id,
-            user_id
-        )
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query!(
-            r#"DELETE m FROM maintainers m
-               JOIN packages p ON p.id = m.package_id
-               JOIN organizations o ON o.name = p.scope
-               WHERE o.id = ? AND m.user_id = ? AND m.source = 'team'"#,
-            org_id,
-            user_id
-        )
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query!(
-            r#"DELETE FROM org_members WHERE org_id = ? AND user_id = ?"#,
-            org_id,
-            user_id
-        )
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(true)
-    }
-
-    async fn set_org_member_role_and_join_developers(
-        &self,
-        org_id: i64,
-        user_id: i64,
-        role: &str,
-        developers_team_name: &str,
-    ) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
-        let current = sqlx::query!(
-            r#"SELECT role FROM org_members WHERE org_id = ? AND user_id = ? FOR UPDATE"#,
-            org_id,
-            user_id
-        )
-        .fetch_optional(&mut *tx)
-        .await?;
-        let existed = current.is_some();
-        if current.as_ref().is_some_and(|c| c.role == "owner") && role != "owner" {
-            let row = sqlx::query!(
-                r#"SELECT COUNT(*) AS `count` FROM org_members
-                   WHERE org_id = ? AND role = 'owner' FOR UPDATE"#,
-                org_id
-            )
-            .fetch_one(&mut *tx)
-            .await?;
-            if row.count <= 1 {
-                return Ok(false);
-            }
-        }
-        sqlx::query!(
-            r#"INSERT INTO org_members (org_id, user_id, role) VALUES (?, ?, ?)
-               ON DUPLICATE KEY UPDATE role = VALUES(role)"#,
-            org_id,
-            user_id,
-            role
-        )
-        .execute(&mut *tx)
-        .await?;
-        if !existed {
-            let team = sqlx::query_as!(
-                TeamRow,
-                r#"SELECT id, org_id, name, description, created_at FROM teams WHERE org_id = ? AND name = ?"#,
-                org_id,
-                developers_team_name
-            )
-            .fetch_optional(&mut *tx)
-            .await?;
-            if let Some(team) = team {
-                sqlx::query!(
-                    r#"INSERT IGNORE INTO team_members (team_id, user_id) VALUES (?, ?)"#,
-                    team.id,
-                    user_id
-                )
-                .execute(&mut *tx)
-                .await?;
-            }
-        }
-        tx.commit().await?;
-        Ok(true)
-    }
 
     async fn list_org_members(&self, org_id: i64) -> Result<Vec<OrgMemberRow>> {
         let rows = sqlx::query_as!(
@@ -1486,18 +1541,6 @@ impl Repository for MysqlRepository {
 
     // ── teams ──
 
-    async fn create_team(&self, org_id: i64, name: &str, description: Option<&str>) -> Result<i64> {
-        let result = sqlx::query!(
-            r#"INSERT INTO teams (org_id, name, description) VALUES (?, ?, ?)"#,
-            org_id,
-            name,
-            description
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(result.last_insert_id() as i64)
-    }
-
     async fn get_team_by_org_name(&self, org_id: i64, team_name: &str) -> Result<Option<TeamRow>> {
         let row = sqlx::query_as!(
             TeamRow,
@@ -1508,13 +1551,6 @@ impl Repository for MysqlRepository {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row)
-    }
-
-    async fn delete_team(&self, team_id: i64) -> Result<()> {
-        sqlx::query!(r#"DELETE FROM teams WHERE id = ?"#, team_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
     }
 
     async fn list_teams_in_org(&self, org_id: i64) -> Result<Vec<TeamRow>> {
@@ -1529,28 +1565,6 @@ impl Repository for MysqlRepository {
     }
 
     // ── team_members ──
-
-    async fn add_team_member(&self, team_id: i64, user_id: i64) -> Result<()> {
-        sqlx::query!(
-            r#"INSERT IGNORE INTO team_members (team_id, user_id) VALUES (?, ?)"#,
-            team_id,
-            user_id
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    async fn remove_team_member(&self, team_id: i64, user_id: i64) -> Result<()> {
-        sqlx::query!(
-            r#"DELETE FROM team_members WHERE team_id = ? AND user_id = ?"#,
-            team_id,
-            user_id
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
 
     async fn list_team_members(&self, team_id: i64) -> Result<Vec<TeamMemberRow>> {
         let rows = sqlx::query_as!(
@@ -1575,39 +1589,9 @@ impl Repository for MysqlRepository {
 
     // ── package_team_permissions ──
 
-    async fn grant_team_permission(
-        &self,
-        package_id: i64,
-        team_id: i64,
-        permission: &str,
-    ) -> Result<()> {
-        sqlx::query!(
-            r#"INSERT INTO package_team_permissions (package_id, team_id, permission)
-               VALUES (?, ?, ?)
-               ON DUPLICATE KEY UPDATE permission = VALUES(permission)"#,
-            package_id,
-            team_id,
-            permission
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    async fn revoke_team_permission(&self, package_id: i64, team_id: i64) -> Result<()> {
-        sqlx::query!(
-            r#"DELETE FROM package_team_permissions WHERE package_id = ? AND team_id = ?"#,
-            package_id,
-            team_id
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
     async fn list_packages_for_team(&self, team_id: i64) -> Result<Vec<(PackageRow, String)>> {
         let rows = sqlx::query!(
-            r#"SELECT p.id, p.name, p.scope, p.description, p.source, p.access,
+            r#"SELECT p.id, p.name, p.scope, p.description, p.source, p.access, p.namespace_id, p.revision,
                       p.abbreviated_dist_id, p.full_dist_id,
                       ptp.permission
                FROM package_team_permissions ptp
@@ -1629,6 +1613,8 @@ impl Repository for MysqlRepository {
                         description: r.description,
                         source: r.source,
                         access: r.access,
+                        namespace_id: r.namespace_id,
+                        revision: r.revision,
                         abbreviated_dist_id: r.abbreviated_dist_id,
                         full_dist_id: r.full_dist_id,
                     },
@@ -1638,131 +1624,19 @@ impl Repository for MysqlRepository {
             .collect())
     }
 
-    async fn list_org_package_viewer_permissions(
-        &self,
-        org_id: i64,
-        viewer_user_id: i64,
-    ) -> Result<HashMap<i64, bool>> {
-        let rows = sqlx::query!(
-            r#"SELECT p.id,
-                      CASE WHEN (
-                          EXISTS (SELECT 1 FROM maintainers m WHERE m.package_id = p.id AND m.user_id = ?)
-                          OR EXISTS (
-                              SELECT 1 FROM org_members om
-                              WHERE om.org_id = ? AND om.user_id = ? AND om.role IN ('owner','admin')
-                          )
-                          OR EXISTS (
-                              SELECT 1 FROM package_team_permissions ptp
-                              JOIN team_members tm ON tm.team_id = ptp.team_id
-                              WHERE ptp.package_id = p.id AND tm.user_id = ? AND ptp.permission = 'write'
-                          )
-                      ) THEN 1 ELSE 0 END AS `has_write`
-               FROM packages p
-               LEFT JOIN organizations o ON o.name = p.scope
-               WHERE o.id = ?"#,
-            viewer_user_id,
-            org_id,
-            viewer_user_id,
-            viewer_user_id,
-            org_id
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let mut map = HashMap::with_capacity(rows.len());
-        for row in rows {
-            map.insert(row.id, row.has_write != 0);
-        }
-        Ok(map)
-    }
-
     // ── org/team auth helpers ──
-
-    async fn user_has_team_access(
-        &self,
-        package_id: i64,
-        user_id: i64,
-        min_permission: &str,
-    ) -> Result<bool> {
-        let row = sqlx::query!(
-            r#"SELECT EXISTS(
-                SELECT 1 FROM package_team_permissions ptp
-                JOIN team_members tm ON tm.team_id = ptp.team_id
-                WHERE ptp.package_id = ?
-                  AND tm.user_id = ?
-                  AND (ptp.permission = 'write' OR ? = 'read')
-            ) AS `exists`"#,
-            package_id,
-            user_id,
-            min_permission
-        )
-        .fetch_one(&self.pool)
-        .await?;
-        let exists: i64 = row.exists;
-        Ok(exists != 0)
-    }
-
-    async fn user_is_org_manager_for_scope(&self, scope: &str, user_id: i64) -> Result<bool> {
-        let row = sqlx::query!(
-            r#"SELECT EXISTS(
-                SELECT 1 FROM org_members om
-                JOIN organizations o ON o.id = om.org_id
-                WHERE o.name = ? AND om.user_id = ? AND om.role IN ('owner', 'admin')
-            ) AS `exists`"#,
-            scope,
-            user_id
-        )
-        .fetch_one(&self.pool)
-        .await?;
-        let exists: i64 = row.exists;
-        Ok(exists != 0)
-    }
 
     async fn list_all_packages_in_org(&self, org_id: i64) -> Result<Vec<PackageRow>> {
         let rows = sqlx::query_as!(
             PackageRow,
-            r#"SELECT DISTINCT p.id, p.name, p.scope, p.description, p.source, p.access,
+            r#"SELECT DISTINCT p.id, p.name, p.scope, p.description, p.source, p.access, p.namespace_id, p.revision,
                       p.abbreviated_dist_id, p.full_dist_id
                FROM packages p
-               JOIN organizations o ON o.name = p.scope
+               JOIN namespaces n ON n.id = p.namespace_id
+               JOIN organizations o ON o.id = n.org_id
                WHERE o.id = ?
                ORDER BY p.id"#,
             org_id
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows)
-    }
-
-    async fn list_packages_in_org_viewable(
-        &self,
-        org_id: i64,
-        viewer_user_id: i64,
-    ) -> Result<Vec<PackageRow>> {
-        let rows = sqlx::query_as!(
-            PackageRow,
-            r#"SELECT DISTINCT p.id, p.name, p.scope, p.description, p.source, p.access,
-                      p.abbreviated_dist_id, p.full_dist_id
-               FROM packages p
-               LEFT JOIN organizations o ON o.name = p.scope
-               WHERE o.id = ?
-                 AND (p.access = 'public'
-                      OR EXISTS (SELECT 1 FROM maintainers m WHERE m.package_id = p.id AND m.user_id = ?)
-                      OR EXISTS (
-                          SELECT 1 FROM package_team_permissions ptp
-                          JOIN team_members tm ON tm.team_id = ptp.team_id
-                          WHERE ptp.package_id = p.id AND tm.user_id = ?
-                      )
-                      OR EXISTS (
-                          SELECT 1 FROM org_members om
-                          JOIN organizations o2 ON o2.id = om.org_id
-                          WHERE o2.id = ? AND om.user_id = ? AND om.role IN ('owner','admin')
-                      ))
-               ORDER BY p.id"#,
-            org_id,
-            viewer_user_id,
-            viewer_user_id,
-            org_id,
-            viewer_user_id
         )
         .fetch_all(&self.pool)
         .await?;

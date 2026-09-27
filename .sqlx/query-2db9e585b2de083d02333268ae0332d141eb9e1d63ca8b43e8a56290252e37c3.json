@@ -1,0 +1,34 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT DISTINCT p.id, u.name FROM packages p\n            JOIN JSON_TABLE(?, '$[*]' COLUMNS(id BIGINT PATH '$')) ids ON ids.id = p.id\n            JOIN maintainers m ON m.package_id = p.id JOIN users u ON u.id = m.user_id WHERE p.source IS NOT NULL\n            UNION\n            SELECT DISTINCT p.id, u.name FROM packages p\n            JOIN JSON_TABLE(?, '$[*]' COLUMNS(id BIGINT PATH '$')) ids ON ids.id = p.id\n            JOIN package_acl a ON a.package_id = p.id AND a.can_write = 1 JOIN users u ON u.id = a.user_id WHERE p.source IS NULL\n            ORDER BY id, name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL | BINARY",
+          "max_size": 20
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": {
+          "type": "VarString",
+          "flags": "NOT_NULL",
+          "max_size": 1024
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "2db9e585b2de083d02333268ae0332d141eb9e1d63ca8b43e8a56290252e37c3"
+}

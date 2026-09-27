@@ -105,7 +105,7 @@ pub async fn logout(
 )]
 pub async fn list_tokens(
     State(state): State<AppState>,
-    RequireAuth(auth): RequireAuth,
+    RequireAnyAuth(auth): RequireAnyAuth,
 ) -> WebResult<Json<TokenListResponse>> {
     let rows = state
         .repo
@@ -155,9 +155,9 @@ pub async fn create_token(
     }
 
     let cidr = body.cidr_whitelist.unwrap_or_default();
-    if cidr.len() > 10 {
+    if !cidr.is_empty() {
         return Err(WebError::BadRequest(
-            "cidr_whitelist can contain at most 10 entries".to_string(),
+            "CIDR-restricted tokens are not supported".to_string(),
         ));
     }
     let cidr_json = if cidr.is_empty() {

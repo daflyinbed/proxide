@@ -341,17 +341,20 @@ pub struct AppState {
 
 impl AppState {
     pub async fn new(config: Config) -> Result<Self> {
-        let repo = MysqlRepository::new(&config.database, &config.storage).await?;
+        anyhow::ensure!(
+            !config.worker.upstream_name.trim().is_empty(),
+            "worker.upstreamName must not be empty"
+        );
+        let repo = MysqlRepository::new(
+            &config.database,
+            &config.storage,
+            config.auth.namespace_policy()?,
+        )
+        .await?;
         tokio::fs::create_dir_all(&config.server.tarball_cache_dir).await?;
         let http = build_http_client(Duration::from_secs(30), Duration::from_secs(30 * 60))?;
 
         let search = SearchIndex::new(&config.search).await?.map(Arc::new);
-        if let Some(ref idx) = search
-            && let Err(e) = idx.ensure_index().await
-        {
-            log::warn!(action = "search_init"; "failed to ensure meilisearch index: {e:#}");
-        }
-
         let unpacked = Arc::new(UnpackedStore::new(
             &config.cdn.unpacked_dir,
             config.cdn.unpacked_max_bytes,

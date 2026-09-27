@@ -11,7 +11,6 @@ use axum::response::{IntoResponse, Redirect, Response};
 use reqwest::StatusCode;
 
 const CACHE_FILE: &str = "public, max-age=31536000, immutable";
-const CACHE_FILE_SCOPED: &str = "public, max-age=300, must-revalidate";
 const CACHE_FILE_PRIVATE: &str = "private, no-store";
 const SERVE_ATTEMPTS: usize = 3;
 const STREAM_BUFFER_SIZE: usize = 64 * 1024;
@@ -83,10 +82,8 @@ pub async fn serve_file(
                     .metadata()
                     .await
                     .map_err(|e| WebError::CustomApiError(e.into()))?;
-                let cache_control = if !resolved.is_public {
+                let cache_control = if !resolved.is_public || resolved.is_local {
                     CACHE_FILE_PRIVATE
-                } else if resolved.is_scoped {
-                    CACHE_FILE_SCOPED
                 } else {
                     CACHE_FILE
                 };

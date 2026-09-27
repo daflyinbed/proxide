@@ -30,6 +30,10 @@ pub fn build_router(state: AppState) -> axum::Router {
             handlers::profile::update_profile
         ))
         .routes(routes!(handlers::access::list_collaborators))
+        .routes(routes!(
+            handlers::access::grant_user_permission,
+            handlers::access::revoke_user_permission
+        ))
         .routes(routes!(handlers::access::get_visibility))
         .routes(routes!(handlers::access::set_access))
         .routes(routes!(handlers::access::list_packages_by_user))
@@ -75,6 +79,15 @@ pub fn build_router(state: AppState) -> axum::Router {
     let (router, openapi) = router.split_for_parts();
     router
         .merge(Scalar::with_url("/docs", openapi))
+        .layer(
+            tower_http::set_header::SetResponseHeaderLayer::if_not_present(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("private, no-store"),
+            ),
+        )
+        .layer(axum::middleware::from_fn(
+            crate::middleware::request_context,
+        ))
         .with_state(state)
 }
 
@@ -110,6 +123,10 @@ mod tests {
                 handlers::profile::update_profile
             ))
             .routes(routes!(handlers::access::list_collaborators))
+            .routes(routes!(
+                handlers::access::grant_user_permission,
+                handlers::access::revoke_user_permission
+            ))
             .routes(routes!(handlers::access::get_visibility))
             .routes(routes!(handlers::access::set_access))
             .routes(routes!(handlers::access::list_packages_by_user))
@@ -167,6 +184,7 @@ mod tests {
             "/npm/-/npm/v1/tokens/token/{key}",
             "/npm/-/npm/v1/user",
             "/npm/-/package/{fullname}/collaborators",
+            "/npm/-/package/{fullname}/collaborators/{username}",
             "/npm/-/package/{fullname}/visibility",
             "/npm/-/package/{fullname}/access",
             "/npm/-/user/{username}/package",

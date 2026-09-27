@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE search_jobs SET batch_id = ? WHERE package_id = ? AND batch_id IS NULL AND available_at <= NOW(6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "1dc38020d64b204218a7f2923f9714fa750613322339aa72e2b4223108509adc"
+}

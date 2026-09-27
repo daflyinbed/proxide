@@ -1,0 +1,64 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT id, CONVERT(name USING utf8mb4) AS `name!: String`, org_id, user_id, disabled FROM namespaces WHERE org_id = ? FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "NOT_NULL | PRIMARY_KEY | AUTO_INCREMENT",
+          "max_size": 20
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name!: String",
+        "type_info": {
+          "type": "VarString",
+          "flags": "",
+          "max_size": 1024
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "org_id",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "UNIQUE_KEY",
+          "max_size": 20
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "user_id",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "UNIQUE_KEY",
+          "max_size": 20
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "disabled",
+        "type_info": {
+          "type": "Tiny",
+          "flags": "NOT_NULL",
+          "max_size": 1
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "2f18b98304555cb8209e6972d785e8abfbdad83cb093de22b8ce02d88910401f"
+}

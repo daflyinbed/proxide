@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO search_jobs (package_id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM search_jobs WHERE package_id = ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "71495d24e951ec5a805cf8c4c905b3f4825f631acdd797c95211c79e4c01096f"
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT can_write AS `can_write!` FROM package_acl WHERE package_id = ? AND user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "can_write!",
+        "type_info": {
+          "type": "LongLong",
+          "flags": "",
+          "max_size": 2
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "f4b7cea5496adb14e167d9eec2b5a362b5a76a59a8e40efefe59b734a31ca5ce"
+}

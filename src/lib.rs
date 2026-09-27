@@ -1,9 +1,11 @@
+pub mod authorization;
 pub mod config;
 pub mod dict_train;
 pub mod error;
 pub mod extract;
 pub mod handlers;
 pub mod middleware;
+pub mod namespace;
 pub mod npm;
 pub mod openapi;
 pub mod org_cli;

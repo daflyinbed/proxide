@@ -63,7 +63,15 @@ pub async fn run_worker(
         async move { cleanup::run_cleanup_scheduler(repo, config).await }
     });
 
+    let search_worker = async {
+        match search {
+            Some(index) => crate::search::worker::run(repo.clone(), index).await,
+            None => std::future::pending::<Result<()>>().await,
+        }
+    };
+
     let result = tokio::select! {
+        r = search_worker => r,
         r = async {
             match poller_handle {
                 Some(h) => h.await,

@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "DELETE FROM package_user_permissions WHERE package_id = ? AND user_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "60c96cb198f10fbf776689cce21ec8dd933c3260b2f4cca572012ea2a3568335"
+}

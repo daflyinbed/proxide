@@ -43,7 +43,7 @@ async fn load_manifest_json(state: &AppState, dist_id: i64) -> WebResult<serde_j
 pub async fn registry_root(State(state): State<AppState>) -> WebResult<Json<RegistryInfo>> {
     let count = state
         .repo
-        .count_packages()
+        .count_public_packages()
         .await
         .map_err(WebError::CustomApiError)?;
     Ok(Json(RegistryInfo {
@@ -74,11 +74,29 @@ pub async fn get_package_inner(
     }
     .ok_or_else(|| WebError::CustomApiError(anyhow::anyhow!("package manifest not yet synced")))?;
 
-    let json = load_manifest_json(state, dist_id).await?;
+    let mut json = load_manifest_json(state, dist_id).await?;
+    if pkg.source.is_none() && !abbreviated {
+        json["_rev"] = serde_json::Value::String(format!("{}-{}", pkg.id, pkg.revision));
+        json["maintainers"] = serde_json::to_value(
+            state
+                .repo
+                .list_maintainers(pkg.id)
+                .await
+                .map_err(WebError::CustomApiError)?,
+        )
+        .map_err(|error| WebError::CustomApiError(error.into()))?;
+    }
     let mut response = Json(json).into_response();
-    response
-        .headers_mut()
-        .insert("cache-control", "max-age=300".parse().unwrap());
+    response.headers_mut().insert(
+        "cache-control",
+        if pkg.source.is_none() {
+            "private, no-store"
+        } else {
+            "max-age=300"
+        }
+        .parse()
+        .unwrap(),
+    );
 
     if abbreviated {
         response

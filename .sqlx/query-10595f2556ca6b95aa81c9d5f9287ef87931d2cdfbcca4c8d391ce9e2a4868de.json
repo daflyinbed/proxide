@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO namespace_policy (id, digest, scopes) VALUES (1, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "10595f2556ca6b95aa81c9d5f9287ef87931d2cdfbcca4c8d391ce9e2a4868de"
+}

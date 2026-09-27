@@ -13,7 +13,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(pool: Pool<MySql>) -> Self {
+    async fn new(pool: Pool<MySql>) -> Self {
         let directory = std::env::temp_dir().join(format!("proxide-sync-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
         let storage = Storage::new(&StorageConfig::Local(LocalConfig {
@@ -22,10 +22,13 @@ impl Fixture {
             zstd_level: 0,
         }))
         .unwrap();
-        Self {
-            repo: MysqlRepository { pool, storage },
-            directory,
-        }
+        let repo = MysqlRepository {
+            pool,
+            storage,
+            policy: NamespacePolicy::default(),
+        };
+        repo.initialize_policy().await.unwrap();
+        Self { repo, directory }
     }
 }
 
@@ -62,7 +65,7 @@ async fn snapshot(repo: &MysqlRepository, version: &str) -> SyncPackageCommitPar
 
 #[sqlx::test]
 async fn db_sync_preserves_followup_and_processes_other_packages(pool: Pool<MySql>) {
-    let fixture = Fixture::new(pool);
+    let fixture = Fixture::new(pool).await;
     let repo = &fixture.repo;
     repo.enqueue_sync_task("pkg", "test").await.unwrap();
     let mut first = repo.claim_sync_task().await.unwrap().unwrap();
@@ -117,7 +120,7 @@ async fn db_sync_preserves_followup_and_processes_other_packages(pool: Pool<MySq
 
 #[sqlx::test]
 async fn db_sync_concurrent_claims_serialize_duplicate_pending_tasks(pool: Pool<MySql>) {
-    let fixture = Fixture::new(pool);
+    let fixture = Fixture::new(pool).await;
     let repo = &fixture.repo;
     sqlx::query!(
         "INSERT INTO sync_tasks (name, source) VALUES ('pkg', 'test'), ('pkg', 'test'), ('other', 'test'), ('other', 'test')"
@@ -144,7 +147,7 @@ async fn db_sync_concurrent_claims_serialize_duplicate_pending_tasks(pool: Pool<
 
 #[sqlx::test]
 async fn db_sync_skips_locked_head_without_claiming_its_followup(pool: Pool<MySql>) {
-    let fixture = Fixture::new(pool);
+    let fixture = Fixture::new(pool).await;
     let repo = &fixture.repo;
     let id = repo
         .enqueue_sync_task("pkg", "test")
@@ -180,7 +183,7 @@ async fn db_sync_skips_locked_head_without_claiming_its_followup(pool: Pool<MySq
 
 #[sqlx::test]
 async fn db_sync_retry_keeps_followup_pending(pool: Pool<MySql>) {
-    let fixture = Fixture::new(pool);
+    let fixture = Fixture::new(pool).await;
     let repo = &fixture.repo;
     let first_id = repo
         .enqueue_sync_task("pkg", "test")
@@ -215,7 +218,7 @@ async fn db_sync_retry_keeps_followup_pending(pool: Pool<MySql>) {
 
 #[sqlx::test]
 async fn db_sync_recovery_skips_live_tasks_and_reclaims_released_tasks(pool: Pool<MySql>) {
-    let fixture = Fixture::new(pool);
+    let fixture = Fixture::new(pool).await;
     let repo = &fixture.repo;
     repo.enqueue_sync_task("pkg", "test").await.unwrap();
     let claim = repo.claim_sync_task().await.unwrap().unwrap();
@@ -239,7 +242,7 @@ async fn db_sync_recovery_skips_live_tasks_and_reclaims_released_tasks(pool: Poo
 
 #[sqlx::test]
 async fn db_sync_lost_lock_cannot_commit_or_finish_reclaimed_task(pool: Pool<MySql>) {
-    let fixture = Fixture::new(pool);
+    let fixture = Fixture::new(pool).await;
     let repo = &fixture.repo;
     repo.enqueue_sync_task("pkg", "test").await.unwrap();
     let mut old = repo.claim_sync_task().await.unwrap().unwrap();
@@ -289,7 +292,7 @@ async fn db_sync_lost_lock_cannot_commit_or_finish_reclaimed_task(pool: Pool<MyS
 
 #[sqlx::test]
 async fn db_sync_timeout_retries_releases_lock_and_keeps_consumer_running(pool: Pool<MySql>) {
-    let fixture = Fixture::new(pool);
+    let fixture = Fixture::new(pool).await;
     let repo: Arc<dyn Repository> = Arc::new(fixture.repo.clone());
     let upstream = MockServer::start().await;
     Mock::given(method("GET"))
@@ -308,6 +311,7 @@ async fn db_sync_timeout_retries_releases_lock_and_keeps_consumer_running(pool: 
         .await;
     let mut config: crate::config::Config =
         toml::from_str(include_str!("../../../e2e/proxide.e2e.toml")).unwrap();
+    config.auth = crate::config::AuthConfig::default();
     config.worker.upstream_registry = upstream.uri();
     config.worker.task_timeout_secs = 1;
     config.worker.consumer_poll_interval_ms = 10;
